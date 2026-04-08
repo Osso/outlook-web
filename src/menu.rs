@@ -331,29 +331,20 @@ pub async fn click_manage_categories(page: &Page, sleep_ms: Option<u64>) -> Resu
     click_menu_item(page, "manage categories", sleep_ms).await
 }
 
-/// Create a new category via the "New category" menu item
-pub async fn create_category(page: &Page, name: &str) -> Result<()> {
-    // Click "New category" to open the dialog
-    click_menu_item(page, "New category", Some(500)).await?;
-
-    // Wait for dialog to appear
-    let mut dialog_opened = false;
+async fn wait_for_dialog(page: &Page) -> Result<()> {
+    let script = r#"document.querySelector('[role="dialog"]') !== null"#;
     for _ in 0..10 {
-        let script = r#"document.querySelector('[role="dialog"]') !== null"#;
         let result = page.evaluate(script).await?;
         if result.into_value::<bool>().unwrap_or(false) {
-            dialog_opened = true;
-            break;
+            return Ok(());
         }
         tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
     }
+    anyhow::bail!("New category dialog didn't open")
+}
 
-    if !dialog_opened {
-        anyhow::bail!("New category dialog didn't open");
-    }
-
-    // Focus the input field
-    let focus_script = r#"
+async fn focus_dialog_input(page: &Page) -> Result<()> {
+    let script = r#"
         (() => {
             const dialog = document.querySelector('[role="dialog"]');
             if (!dialog) return false;
@@ -364,25 +355,18 @@ pub async fn create_category(page: &Page, name: &str) -> Result<()> {
             return true;
         })()
     "#;
-
-    let result = page.evaluate(focus_script).await?;
+    let result = page.evaluate(script).await?;
     if !result.into_value::<bool>().unwrap_or(false) {
         anyhow::bail!("Could not find category name input");
     }
+    Ok(())
+}
 
-    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
-
-    // Type the name using CDP insertText
-    crate::browser::type_text(page, name).await?;
-
-    tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
-
-    // Click the Save/Create button
-    let save_script = r#"
+async fn click_dialog_save(page: &Page) -> Result<()> {
+    let script = r#"
         (() => {
             const dialog = document.querySelector('[role="dialog"]');
             if (!dialog) return false;
-            // Look for Save or Create button
             const buttons = dialog.querySelectorAll('button');
             for (const btn of buttons) {
                 const text = btn.textContent?.toLowerCase() || '';
@@ -394,13 +378,23 @@ pub async fn create_category(page: &Page, name: &str) -> Result<()> {
             return false;
         })()
     "#;
-
-    let result = page.evaluate(save_script).await?;
+    let result = page.evaluate(script).await?;
     if !result.into_value::<bool>().unwrap_or(false) {
         anyhow::bail!("Could not find Save button in category dialog");
     }
+    Ok(())
+}
 
-    // Wait for dialog to close
+pub async fn create_category(page: &Page, name: &str) -> Result<()> {
+    click_menu_item(page, "New category", Some(500)).await?;
+    wait_for_dialog(page).await?;
+    focus_dialog_input(page).await?;
+
+    tokio::time::sleep(tokio::time::Duration::from_millis(100)).await;
+    crate::browser::type_text(page, name).await?;
+    tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
+
+    click_dialog_save(page).await?;
     tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
 
     Ok(())

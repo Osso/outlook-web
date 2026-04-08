@@ -114,175 +114,218 @@ async fn main() -> Result<()> {
     let port = cli.port.unwrap_or_else(|| cfg.port());
 
     match cli.command {
-        Commands::Config { port: new_port } => {
-            let mut cfg = config::load_config()?;
-            if let Some(p) = new_port {
-                cfg.port = Some(p);
-                config::save_config(&cfg)?;
-                println!("Port set to: {}", p);
-            } else {
-                println!("Current settings:");
-                println!("  port: {}", cfg.port());
-            }
-        }
-        Commands::List { max } => {
-            let client = Client::new(port);
-            let messages = client.list_messages(max).await?;
+        Commands::Config { port: new_port } => configure(new_port)?,
+        Commands::List { max } => list_messages(port, max, cli.json).await?,
+        Commands::ListSpam { max } => list_spam_messages(port, max, cli.json).await?,
+        Commands::Read { id } => read_message(port, &id, cli.json).await?,
+        Commands::Archive { id } => archive_message(port, &id).await?,
+        Commands::Delete { id } => delete_message(port, &id).await?,
+        Commands::Spam { id } => spam_message(port, &id).await?,
+        Commands::Label { id, label } => label_message(port, &id, &label).await?,
+        Commands::Unlabel { id, label } => unlabel_message(port, &id, &label).await?,
+        Commands::Labels => list_labels(port, cli.json).await?,
+        Commands::Unspam { id } => unspam_message(port, &id).await?,
+        Commands::MarkRead { id } => mark_read(port, &id).await?,
+        Commands::MarkUnread { id } => mark_unread(port, &id).await?,
+        Commands::ClearLabels { id } => clear_labels(port, &id).await?,
+        Commands::Unsubscribe { id } => unsubscribe_message(port, &id).await?,
+        Commands::SyncLabels => sync_labels(port).await?,
+        Commands::Test => test_connection(port).await?,
+        Commands::Inspect => inspect_dom(port).await?,
+    }
 
-            if cli.json {
-                println!("{}", serde_json::to_string(&messages)?);
-            } else if messages.is_empty() {
-                println!("No messages found. Make sure Outlook inbox is visible.");
-            } else {
-                for msg in &messages {
-                    let from = msg.from.as_deref().unwrap_or("Unknown");
-                    let subject = msg.subject.as_deref().unwrap_or("(no subject)");
-                    let unread = if msg.is_unread { "*" } else { " " };
-                    let labels = if msg.labels.is_empty() {
-                        String::new()
-                    } else {
-                        format!(" [{}]", msg.labels.join(", "))
-                    };
-                    println!("{}{} | {} | {}{}", unread, msg.id, from, subject, labels);
-                }
-            }
-        }
-        Commands::ListSpam { max } => {
-            let client = Client::new(port);
-            let messages = client.list_spam(max).await?;
+    Ok(())
+}
 
-            if cli.json {
-                println!("{}", serde_json::to_string(&messages)?);
-            } else if messages.is_empty() {
-                println!("No spam messages found.");
-            } else {
-                for msg in &messages {
-                    let from = msg.from.as_deref().unwrap_or("Unknown");
-                    let subject = msg.subject.as_deref().unwrap_or("(no subject)");
-                    println!("{} | {} | {}", msg.id, from, subject);
-                }
-            }
-        }
-        Commands::Read { id } => {
-            let client = Client::new(port);
-            let msg = client.get_message(&id).await?;
+fn configure(new_port: Option<u16>) -> Result<()> {
+    let mut cfg = config::load_config()?;
+    if let Some(p) = new_port {
+        cfg.port = Some(p);
+        config::save_config(&cfg)?;
+        println!("Port set to: {}", p);
+    } else {
+        println!("Current settings:");
+        println!("  port: {}", cfg.port());
+    }
+    Ok(())
+}
 
-            if cli.json {
-                println!("{}", serde_json::to_string(&msg)?);
-            } else {
-                println!("From: {}", msg.from.as_deref().unwrap_or("Unknown"));
-                println!(
-                    "Subject: {}",
-                    msg.subject.as_deref().unwrap_or("(no subject)")
-                );
-                if !msg.labels.is_empty() {
-                    println!("Labels: {}", msg.labels.join(", "));
-                }
-                println!("---");
-                println!("{}", msg.body.as_deref().unwrap_or(""));
-            }
-        }
-        Commands::Archive { id } => {
-            let client = Client::new(port);
-            client.archive(&id).await?;
-            println!("Archived: {}", id);
-        }
-        Commands::Delete { id } => {
-            let client = Client::new(port);
-            client.trash(&id).await?;
-            println!("Deleted: {}", id);
-        }
-        Commands::Spam { id } => {
-            let client = Client::new(port);
-            client.mark_spam(&id).await?;
-            println!("Marked as spam: {}", id);
-        }
-        Commands::Label { id, label } => {
-            let client = Client::new(port);
-            client.add_label(&id, &label).await?;
-            println!("Added label '{}' to: {}", label, id);
-        }
-        Commands::Unlabel { id, label } => {
-            let client = Client::new(port);
-            client.remove_label(&id, &label).await?;
-            println!("Removed label '{}' from: {}", label, id);
-        }
-        Commands::Labels => {
-            let client = Client::new(port);
-            let labels = client.list_labels().await?;
-            if cli.json {
-                println!("{}", serde_json::to_string(&labels)?);
-            } else {
-                for label in &labels {
-                    println!("{}", label);
-                }
-            }
-        }
-        Commands::Unspam { id } => {
-            let client = Client::new(port);
-            client.unspam(&id).await?;
-            println!("Moved to inbox: {}", id);
-        }
-        Commands::MarkRead { id } => {
-            let client = Client::new(port);
-            client.mark_read(&id).await?;
-            println!("Marked as read: {}", id);
-        }
-        Commands::MarkUnread { id } => {
-            let client = Client::new(port);
-            client.mark_unread(&id).await?;
-            println!("Marked as unread: {}", id);
-        }
-        Commands::ClearLabels { id } => {
-            let client = Client::new(port);
-            client.clear_labels(&id).await?;
-            println!("Cleared labels from: {}", id);
-        }
-        Commands::Unsubscribe { id } => {
-            let client = Client::new(port);
-            if let Some(url) = client.get_unsubscribe_url(&id).await? {
-                println!("Opening unsubscribe link: {}", url);
-                open::that(&url)?;
-            } else {
-                anyhow::bail!("No unsubscribe link found in message");
-            }
-        }
-        Commands::SyncLabels => {
-            let client = Client::new(port);
-            let known_labels = client.list_labels().await?;
-            let known_set: std::collections::HashSet<String> =
-                known_labels.into_iter().map(|l| l.to_lowercase()).collect();
+async fn list_messages(port: u16, max: u32, json: bool) -> Result<()> {
+    let client = Client::new(port);
+    let messages = client.list_messages(max).await?;
 
-            // Scan messages for categories
-            let messages = client.list_messages(100).await?;
-            let mut found: std::collections::HashSet<String> = std::collections::HashSet::new();
-
-            for msg in &messages {
-                for label in &msg.labels {
-                    if !known_set.contains(&label.to_lowercase()) {
-                        found.insert(label.clone());
-                    }
-                }
-            }
-
-            if found.is_empty() {
-                println!("All categories are in the known list.");
+    if json {
+        println!("{}", serde_json::to_string(&messages)?);
+    } else if messages.is_empty() {
+        println!("No messages found. Make sure Outlook inbox is visible.");
+    } else {
+        for msg in &messages {
+            let from = msg.from.as_deref().unwrap_or("Unknown");
+            let subject = msg.subject.as_deref().unwrap_or("(no subject)");
+            let unread = if msg.is_unread { "*" } else { " " };
+            let labels = if msg.labels.is_empty() {
+                String::new()
             } else {
-                println!("Categories found on messages but not in known list:");
-                for label in found {
-                    println!("  - {}", label);
-                }
-                println!("\nAdd these to list_labels() in src/api.rs");
+                format!(" [{}]", msg.labels.join(", "))
+            };
+            println!("{}{} | {} | {}{}", unread, msg.id, from, subject, labels);
+        }
+    }
+    Ok(())
+}
+
+async fn list_spam_messages(port: u16, max: u32, json: bool) -> Result<()> {
+    let client = Client::new(port);
+    let messages = client.list_spam(max).await?;
+
+    if json {
+        println!("{}", serde_json::to_string(&messages)?);
+    } else if messages.is_empty() {
+        println!("No spam messages found.");
+    } else {
+        for msg in &messages {
+            let from = msg.from.as_deref().unwrap_or("Unknown");
+            let subject = msg.subject.as_deref().unwrap_or("(no subject)");
+            println!("{} | {} | {}", msg.id, from, subject);
+        }
+    }
+    Ok(())
+}
+
+async fn read_message(port: u16, id: &str, json: bool) -> Result<()> {
+    let client = Client::new(port);
+    let msg = client.get_message(id).await?;
+
+    if json {
+        println!("{}", serde_json::to_string(&msg)?);
+    } else {
+        println!("From: {}", msg.from.as_deref().unwrap_or("Unknown"));
+        println!(
+            "Subject: {}",
+            msg.subject.as_deref().unwrap_or("(no subject)")
+        );
+        if !msg.labels.is_empty() {
+            println!("Labels: {}", msg.labels.join(", "));
+        }
+        println!("---");
+        println!("{}", msg.body.as_deref().unwrap_or(""));
+    }
+    Ok(())
+}
+
+async fn archive_message(port: u16, id: &str) -> Result<()> {
+    let client = Client::new(port);
+    client.archive(id).await?;
+    println!("Archived: {}", id);
+    Ok(())
+}
+
+async fn delete_message(port: u16, id: &str) -> Result<()> {
+    let client = Client::new(port);
+    client.trash(id).await?;
+    println!("Deleted: {}", id);
+    Ok(())
+}
+
+async fn spam_message(port: u16, id: &str) -> Result<()> {
+    let client = Client::new(port);
+    client.mark_spam(id).await?;
+    println!("Marked as spam: {}", id);
+    Ok(())
+}
+
+async fn label_message(port: u16, id: &str, label: &str) -> Result<()> {
+    let client = Client::new(port);
+    client.add_label(id, label).await?;
+    println!("Added label '{}' to: {}", label, id);
+    Ok(())
+}
+
+async fn unlabel_message(port: u16, id: &str, label: &str) -> Result<()> {
+    let client = Client::new(port);
+    client.remove_label(id, label).await?;
+    println!("Removed label '{}' from: {}", label, id);
+    Ok(())
+}
+
+async fn list_labels(port: u16, json: bool) -> Result<()> {
+    let client = Client::new(port);
+    let labels = client.list_labels().await?;
+    if json {
+        println!("{}", serde_json::to_string(&labels)?);
+    } else {
+        for label in &labels {
+            println!("{}", label);
+        }
+    }
+    Ok(())
+}
+
+async fn unspam_message(port: u16, id: &str) -> Result<()> {
+    let client = Client::new(port);
+    client.unspam(id).await?;
+    println!("Moved to inbox: {}", id);
+    Ok(())
+}
+
+async fn mark_read(port: u16, id: &str) -> Result<()> {
+    let client = Client::new(port);
+    client.mark_read(id).await?;
+    println!("Marked as read: {}", id);
+    Ok(())
+}
+
+async fn mark_unread(port: u16, id: &str) -> Result<()> {
+    let client = Client::new(port);
+    client.mark_unread(id).await?;
+    println!("Marked as unread: {}", id);
+    Ok(())
+}
+
+async fn clear_labels(port: u16, id: &str) -> Result<()> {
+    let client = Client::new(port);
+    client.clear_labels(id).await?;
+    println!("Cleared labels from: {}", id);
+    Ok(())
+}
+
+async fn unsubscribe_message(port: u16, id: &str) -> Result<()> {
+    let client = Client::new(port);
+    if let Some(url) = client.get_unsubscribe_url(id).await? {
+        println!("Opening unsubscribe link: {}", url);
+        open::that(&url)?;
+    } else {
+        anyhow::bail!("No unsubscribe link found in message");
+    }
+    Ok(())
+}
+
+async fn sync_labels(port: u16) -> Result<()> {
+    let client = Client::new(port);
+    let known_labels = client.list_labels().await?;
+    let known_set: std::collections::HashSet<String> =
+        known_labels.into_iter().map(|l| l.to_lowercase()).collect();
+
+    let messages = client.list_messages(100).await?;
+    let mut found: std::collections::HashSet<String> = std::collections::HashSet::new();
+
+    for msg in &messages {
+        for label in &msg.labels {
+            if !known_set.contains(&label.to_lowercase()) {
+                found.insert(label.clone());
             }
-        }
-        Commands::Test => {
-            test_connection(port).await?;
-        }
-        Commands::Inspect => {
-            inspect_dom(port).await?;
         }
     }
 
+    if found.is_empty() {
+        println!("All categories are in the known list.");
+    } else {
+        println!("Categories found on messages but not in known list:");
+        for label in found {
+            println!("  - {}", label);
+        }
+        println!("\nAdd these to list_labels() in src/api.rs");
+    }
     Ok(())
 }
 
