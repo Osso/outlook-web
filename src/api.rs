@@ -160,6 +160,15 @@ async fn get_categories_with_fallback(page: &Page) -> Result<Vec<String>> {
     Ok(fallback_categories)
 }
 
+async fn apply_label_to_visible_message(page: &Page, id: &str, label: &str) -> Result<()> {
+    crate::menu::close_menus(page).await?;
+    settle_after_menu_interaction().await;
+    ensure_message_is_visible(page, id).await?;
+    open_context_menu_for_message(page, id).await?;
+    ensure_category_exists(page, id, label).await?;
+    crate::menu::click_category(page, label, Some(300)).await
+}
+
 impl Client {
     pub fn new(port: u16) -> Self {
         Self { port }
@@ -180,13 +189,7 @@ impl Client {
     pub async fn add_label(&self, id: &str, label: &str) -> Result<()> {
         let browser = connect_or_start_browser(self.port).await?;
         let page = find_outlook_page(&browser).await?;
-
-        crate::menu::close_menus(&page).await?;
-        settle_after_menu_interaction().await;
-        ensure_message_is_visible(&page, id).await?;
-        open_context_menu_for_message(&page, id).await?;
-        ensure_category_exists(&page, id, label).await?;
-        crate::menu::click_category(&page, label, Some(300)).await
+        apply_label_to_visible_message(&page, id, label).await
     }
 
     pub async fn remove_label(&self, id: &str, label: &str) -> Result<()> {
