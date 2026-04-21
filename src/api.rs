@@ -1,5 +1,6 @@
 use crate::browser::{connect_or_start_browser, find_outlook_page};
-use anyhow::Result;
+use anyhow::{Result, anyhow};
+use chromiumoxide::Page;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -17,6 +18,89 @@ pub struct Message {
 
 pub struct Client {
     port: u16,
+}
+
+const MENU_SETTLE_DELAY_MS: u64 = 500;
+const CATEGORY_SUBMENU_WAIT_MS: u64 = 200;
+const CATEGORY_SUBMENU_MAX_ATTEMPTS: u32 = 10;
+
+async fn settle_after_menu_interaction() {
+    tokio::time::sleep(tokio::time::Duration::from_millis(MENU_SETTLE_DELAY_MS)).await;
+}
+
+async fn ensure_message_is_visible(page: &Page, id: &str) -> Result<()> {
+    if crate::menu::wait_for_message(page, id).await? {
+        return Ok(());
+    }
+
+    anyhow::bail!("Message not found or not visible: {}", id);
+}
+
+fn require_message_position(position: Option<(f64, f64)>, id: &str) -> Result<(f64, f64)> {
+    position.ok_or_else(|| anyhow!("Message not found: {}", id))
+}
+
+async fn open_context_menu_for_message(page: &Page, id: &str) -> Result<()> {
+    if crate::menu::is_context_menu_open(page).await? {
+        return Ok(());
+    }
+
+    let position = crate::menu::get_message_position(page, id).await?;
+    let (x, y) = require_message_position(position, id)?;
+    crate::menu::open_context_menu_at(page, x, y).await
+}
+
+async fn is_category_submenu_open(page: &Page) -> Result<bool> {
+    if crate::menu::is_category_visible(page, "category").await? {
+        return Ok(true);
+    }
+
+    crate::menu::is_category_visible(page, "Manage categories").await
+}
+
+async fn wait_for_category_submenu(page: &Page) -> Result<()> {
+    for _ in 0..CATEGORY_SUBMENU_MAX_ATTEMPTS {
+        if is_category_submenu_open(page).await? {
+            return Ok(());
+        }
+        tokio::time::sleep(tokio::time::Duration::from_millis(CATEGORY_SUBMENU_WAIT_MS)).await;
+    }
+
+    anyhow::bail!("Category submenu didn't open");
+}
+
+async fn ensure_category_submenu_is_open(page: &Page) -> Result<()> {
+    if is_category_submenu_open(page).await? {
+        return Ok(());
+    }
+
+    if !crate::menu::is_categorize_button_visible(page).await? {
+        anyhow::bail!("Categorize button not found in context menu");
+    }
+
+    crate::menu::click_categorize(page, Some(300)).await?;
+    wait_for_category_submenu(page).await
+}
+
+async fn reopen_context_menu_and_category_submenu(page: &Page, id: &str) -> Result<()> {
+    crate::menu::close_menus(page).await?;
+    settle_after_menu_interaction().await;
+    open_context_menu_for_message(page, id).await?;
+    crate::menu::click_categorize(page, Some(500)).await
+}
+
+async fn ensure_category_exists(page: &Page, id: &str, label: &str) -> Result<()> {
+    if crate::menu::is_category_visible(page, label).await? {
+        return Ok(());
+    }
+
+    ensure_category_submenu_is_open(page).await?;
+    if crate::menu::is_category_visible(page, label).await? {
+        return Ok(());
+    }
+
+    crate::menu::create_category(page, label).await?;
+    reopen_context_menu_and_category_submenu(page, id).await
 }
 
 impl Client {
@@ -37,91 +121,15 @@ impl Client {
     }
 
     pub async fn add_label(&self, id: &str, label: &str) -> Result<()> {
-        use crate::menu;
-
         let browser = connect_or_start_browser(self.port).await?;
         let page = find_outlook_page(&browser).await?;
 
-        // Close any existing menus to ensure clean state
-        menu::close_menus(&page).await?;
-
-        // Additional delay to let the page settle after menu interaction
-        tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
-        // Wait for the message to be visible
-        if !menu::wait_for_message(&page, id).await? {
-            anyhow::bail!("Message not found or not visible: {}", id);
-        }
-
-        // Step 1: Check if context menu is open, if not right-click to open it
-        if !menu::is_context_menu_open(&page).await? {
-            let (x, y) = menu::get_message_position(&page, id)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("Message not found: {}", id))?;
-
-            menu::open_context_menu_at(&page, x, y).await?;
-        }
-
-        // Step 2: Check if category submenu is open, if not click Categorize
-        if !menu::is_category_visible(&page, label).await? {
-            if !menu::is_categorize_button_visible(&page).await? {
-                anyhow::bail!("Categorize button not found in context menu");
-            }
-
-            menu::click_categorize(&page, Some(300)).await?;
-
-            // Retry loop: wait for submenu to appear (check for any category item)
-            let mut submenu_opened = false;
-            for _ in 0..10 {
-                // Check if submenu is open by looking for common category items
-                if menu::is_category_visible(&page, "category").await?
-                    || menu::is_category_visible(&page, "Manage categories").await?
-                {
-                    submenu_opened = true;
-                    break;
-                }
-                tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
-            }
-
-            if !submenu_opened {
-                anyhow::bail!("Category submenu didn't open");
-            }
-
-            // Check if the specific label exists, create if not
-            if !menu::is_category_visible(&page, label).await? {
-                // Create the missing category
-                menu::create_category(&page, label).await?;
-
-                // Close everything and start fresh
-                menu::close_menus(&page).await?;
-                tokio::time::sleep(tokio::time::Duration::from_millis(500)).await;
-
-                // Reopen context menu with retry
-                let (x, y) = menu::get_message_position(&page, id)
-                    .await?
-                    .ok_or_else(|| anyhow::anyhow!("Message not found: {}", id))?;
-                menu::right_click(&page, x, y, Some(500)).await?;
-
-                // Wait for context menu
-                let mut menu_opened = false;
-                for _ in 0..10 {
-                    if menu::is_context_menu_open(&page).await? {
-                        menu_opened = true;
-                        break;
-                    }
-                    tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
-                }
-                if !menu_opened {
-                    anyhow::bail!("Context menu didn't reopen after category creation");
-                }
-
-                // Reopen category submenu
-                menu::click_categorize(&page, Some(500)).await?;
-            }
-        }
-
-        // Step 3: Click on the category
-        menu::click_category(&page, label, Some(300)).await
+        crate::menu::close_menus(&page).await?;
+        settle_after_menu_interaction().await;
+        ensure_message_is_visible(&page, id).await?;
+        open_context_menu_for_message(&page, id).await?;
+        ensure_category_exists(&page, id, label).await?;
+        crate::menu::click_category(&page, label, Some(300)).await
     }
 
     pub async fn remove_label(&self, id: &str, label: &str) -> Result<()> {
@@ -354,5 +362,22 @@ impl Client {
         }
 
         Ok(categories)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::require_message_position;
+
+    #[test]
+    fn require_message_position_returns_coordinates() {
+        let result = require_message_position(Some((12.5, 33.0)), "msg-1");
+        assert_eq!(result.unwrap(), (12.5, 33.0));
+    }
+
+    #[test]
+    fn require_message_position_fails_when_missing() {
+        let err = require_message_position(None, "msg-1").unwrap_err();
+        assert_eq!(err.to_string(), "Message not found: msg-1");
     }
 }
