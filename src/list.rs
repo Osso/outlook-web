@@ -24,6 +24,8 @@ const EXTRACT_LABELS_JS: &str = r#"
     }
 "#;
 
+const EXTRACT_LABELS_PLACEHOLDER: &str = "__EXTRACT_LABELS__";
+
 const EXTRACT_MESSAGE_LIST_JS_TEMPLATE: &str = r#"
     (() => {
         __EXTRACT_LABELS__
@@ -137,7 +139,7 @@ const GET_MESSAGE_JS_TEMPLATE: &str = r#"
 "#;
 
 async fn evaluate_message_list_script(page: &Page) -> Result<String> {
-    let script = EXTRACT_MESSAGE_LIST_JS_TEMPLATE.replace("__EXTRACT_LABELS__", EXTRACT_LABELS_JS);
+    let script = render_script_template(EXTRACT_MESSAGE_LIST_JS_TEMPLATE);
     let result = page.evaluate(script).await?;
     Ok(result.into_value::<String>().unwrap_or_default())
 }
@@ -149,9 +151,13 @@ fn parse_and_truncate_messages(messages_json: &str, max: u32) -> Vec<Message> {
 }
 
 async fn evaluate_get_message_script(page: &Page) -> Result<String> {
-    let script = GET_MESSAGE_JS_TEMPLATE.replace("__EXTRACT_LABELS__", EXTRACT_LABELS_JS);
+    let script = render_script_template(GET_MESSAGE_JS_TEMPLATE);
     let result = page.evaluate(script).await?;
     Ok(result.into_value::<String>().unwrap_or_default())
+}
+
+fn render_script_template(template: &str) -> String {
+    template.replace(EXTRACT_LABELS_PLACEHOLDER, EXTRACT_LABELS_JS)
 }
 
 fn parse_message(message_json: &str) -> Result<Message> {
@@ -193,7 +199,7 @@ pub async fn get_message(port: u16, id: &str) -> Result<Message> {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_and_truncate_messages, parse_message};
+    use super::{parse_and_truncate_messages, parse_message, render_script_template};
 
     #[test]
     fn parse_and_truncate_messages_limits_results() {
@@ -223,5 +229,12 @@ mod tests {
     fn parse_message_fails_on_invalid_payload() {
         let err = parse_message("{invalid").unwrap_err();
         assert!(err.to_string().contains("Failed to parse message"));
+    }
+
+    #[test]
+    fn render_script_template_inlines_extract_labels_function() {
+        let rendered = render_script_template("__EXTRACT_LABELS__ return 1;");
+        assert!(rendered.contains("function extractLabels(el)"));
+        assert!(!rendered.contains("__EXTRACT_LABELS__"));
     }
 }
