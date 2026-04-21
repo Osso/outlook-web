@@ -1,6 +1,7 @@
 use crate::browser::{connect_or_start_browser, find_outlook_page};
 use anyhow::{Result, anyhow};
 use chromiumoxide::Page;
+use chromiumoxide::browser::Browser;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -169,6 +170,12 @@ async fn apply_label_to_visible_message(page: &Page, id: &str, label: &str) -> R
     crate::menu::click_category(page, label, Some(300)).await
 }
 
+async fn open_outlook_page(port: u16) -> Result<(Browser, Page)> {
+    let browser = connect_or_start_browser(port).await?;
+    let page = find_outlook_page(&browser).await?;
+    Ok((browser, page))
+}
+
 impl Client {
     pub fn new(port: u16) -> Self {
         Self { port }
@@ -187,8 +194,7 @@ impl Client {
     }
 
     pub async fn add_label(&self, id: &str, label: &str) -> Result<()> {
-        let browser = connect_or_start_browser(self.port).await?;
-        let page = find_outlook_page(&browser).await?;
+        let (_browser, page) = open_outlook_page(self.port).await?;
         apply_label_to_visible_message(&page, id, label).await
     }
 
@@ -347,8 +353,7 @@ impl Client {
     pub async fn list_labels(&self) -> Result<Vec<String>> {
         use crate::browser::navigate_to_inbox;
 
-        let browser = connect_or_start_browser(self.port).await?;
-        let page = find_outlook_page(&browser).await?;
+        let (_browser, page) = open_outlook_page(self.port).await?;
         navigate_to_inbox(&page).await?;
         let msg_id = find_first_message_id(&page).await?;
         open_manage_categories_dialog(&page, &msg_id).await?;
