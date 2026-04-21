@@ -182,10 +182,23 @@ enum MessageShortcutAction {
     Trash,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MessageReadStateAction {
+    MarkRead,
+    MarkUnread,
+}
+
 fn shortcut_key_for_action(action: MessageShortcutAction) -> &'static str {
     match action {
         MessageShortcutAction::Archive => "e",
         MessageShortcutAction::Trash => "Delete",
+    }
+}
+
+fn menu_item_for_read_state(action: MessageReadStateAction) -> &'static str {
+    match action {
+        MessageReadStateAction::MarkRead => "mark as read",
+        MessageReadStateAction::MarkUnread => "mark as unread",
     }
 }
 
@@ -200,6 +213,19 @@ async fn run_shortcut_action_on_message(
     let selector = crate::browser::message_selector(id);
     click_element(&page, &selector, None).await?;
     press_key(&page, shortcut_key_for_action(action), None, None).await
+}
+
+async fn run_read_state_action_on_message(
+    port: u16,
+    id: &str,
+    action: MessageReadStateAction,
+) -> Result<()> {
+    use crate::menu::{click_menu_item, open_context_menu};
+
+    let (_browser, page) = open_outlook_page(port).await?;
+    let selector = crate::browser::message_selector(id);
+    open_context_menu(&page, &selector).await?;
+    click_menu_item(&page, menu_item_for_read_state(action), None).await
 }
 
 impl Client {
@@ -321,29 +347,11 @@ impl Client {
     }
 
     pub async fn mark_read(&self, id: &str) -> Result<()> {
-        use crate::menu::{click_menu_item, open_context_menu};
-
-        let browser = connect_or_start_browser(self.port).await?;
-        let page = find_outlook_page(&browser).await?;
-
-        let selector = crate::browser::message_selector(id);
-        open_context_menu(&page, &selector).await?;
-
-        click_menu_item(&page, "mark as read", None).await?;
-        Ok(())
+        run_read_state_action_on_message(self.port, id, MessageReadStateAction::MarkRead).await
     }
 
     pub async fn mark_unread(&self, id: &str) -> Result<()> {
-        use crate::menu::{click_menu_item, open_context_menu};
-
-        let browser = connect_or_start_browser(self.port).await?;
-        let page = find_outlook_page(&browser).await?;
-
-        let selector = crate::browser::message_selector(id);
-        open_context_menu(&page, &selector).await?;
-
-        click_menu_item(&page, "mark as unread", None).await?;
-        Ok(())
+        run_read_state_action_on_message(self.port, id, MessageReadStateAction::MarkUnread).await
     }
 
     pub async fn clear_labels(&self, id: &str) -> Result<()> {
@@ -374,8 +382,8 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::{
-        MessageShortcutAction, parse_first_message_id, require_message_position,
-        shortcut_key_for_action,
+        MessageReadStateAction, MessageShortcutAction, menu_item_for_read_state,
+        parse_first_message_id, require_message_position, shortcut_key_for_action,
     };
 
     #[test]
@@ -408,6 +416,18 @@ mod tests {
         assert_eq!(
             shortcut_key_for_action(MessageShortcutAction::Trash),
             "Delete"
+        );
+    }
+
+    #[test]
+    fn menu_item_for_read_state_maps_read_and_unread() {
+        assert_eq!(
+            menu_item_for_read_state(MessageReadStateAction::MarkRead),
+            "mark as read"
+        );
+        assert_eq!(
+            menu_item_for_read_state(MessageReadStateAction::MarkUnread),
+            "mark as unread"
         );
     }
 }
