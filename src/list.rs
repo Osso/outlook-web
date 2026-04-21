@@ -1,6 +1,7 @@
 use crate::api::Message;
 use crate::browser::{connect_or_start_browser, find_outlook_page, navigate_to_inbox};
 use anyhow::{Context, Result};
+use chromiumoxide::Page;
 
 /// JavaScript function to extract labels from an element
 const EXTRACT_LABELS_JS: &str = r#"
@@ -23,89 +24,94 @@ const EXTRACT_LABELS_JS: &str = r#"
     }
 "#;
 
-/// Extract messages from the current page view
-async fn extract_message_list(page: &chromiumoxide::Page, max: u32) -> Result<Vec<Message>> {
-    let script = format!(
-        r#"
-        (() => {{
-            {extract_labels}
-            const messages = [];
-            const items = document.querySelectorAll('[data-convid]');
-            items.forEach(item => {{
-                const id = item.getAttribute('data-convid');
-                const ariaLabel = item.getAttribute('aria-label') || '';
-                const labels = extractLabels(item);
+const EXTRACT_MESSAGE_LIST_JS_TEMPLATE: &str = r#"
+    (() => {
+        __EXTRACT_LABELS__
+        const messages = [];
+        const items = document.querySelectorAll('[data-convid]');
+        items.forEach(item => {
+            const id = item.getAttribute('data-convid');
+            const ariaLabel = item.getAttribute('aria-label') || '';
+            const labels = extractLabels(item);
 
-                // Extract from DOM elements using stable patterns
-                let from = '';
-                let subject = '';
-                let preview = '';
+            // Extract from DOM elements using stable patterns
+            let from = '';
+            let subject = '';
+            let preview = '';
 
-                // Sender: span with email address in title attribute
-                const senderEl = item.querySelector('span[title*="@"]');
-                if (senderEl) {{
-                    from = senderEl.textContent?.trim() || '';
-                }}
+            // Sender: span with email address in title attribute
+            const senderEl = item.querySelector('span[title*="@"]');
+            if (senderEl) {
+                from = senderEl.textContent?.trim() || '';
+            }
 
-                // Subject and preview: find text spans that aren't the sender
-                const allSpans = item.querySelectorAll('span[title]');
-                for (const span of allSpans) {{
-                    const title = span.getAttribute('title') || '';
-                    const text = span.textContent?.trim() || '';
-                    // Skip sender (has @ in title) and empty spans
-                    if (title.includes('@') || !text) continue;
-                    // Skip time spans (contain : like "15:38")
-                    if (/^\d{{1,2}}:\d{{2}}$/.test(text)) continue;
-                    // Skip recipient lists (names separated by semicolons like "John; Jane" or "A; B; C")
-                    // These are CC/To lists, not subject lines - but use first name as sender if needed
-                    if (text.includes(';')) {{
-                        const parts = text.split(';').map(p => p.trim());
-                        // Detect if any part contains an email address
-                        const hasEmails = parts.some(p => p.includes('@'));
-                        // Or if all parts look like names (start with capital, reasonably short)
-                        const looksLikeNames = parts.every(p => p.length > 0 && p.length < 40 && /^[A-Z]/.test(p));
-                        if ((hasEmails || looksLikeNames) && parts.length >= 2) {{
-                            // Use first name as sender if we don't have one yet
-                            if (!from && parts[0] && !parts[0].includes('@')) {{
-                                from = parts[0];
-                            }}
-                            continue;
-                        }}
-                    }}
-                    // First non-sender span with title is likely subject
-                    if (!subject) {{
-                        subject = title || text;
-                    }}
-                }}
+            // Subject and preview: find text spans that aren't the sender
+            const allSpans = item.querySelectorAll('span[title]');
+            for (const span of allSpans) {
+                const title = span.getAttribute('title') || '';
+                const text = span.textContent?.trim() || '';
+                // Skip sender (has @ in title) and empty spans
+                if (title.includes('@') || !text) continue;
+                // Skip time spans (contain : like "15:38")
+                if (/^\d{1,2}:\d{2}$/.test(text)) continue;
+                // Skip recipient lists (names separated by semicolons like "John; Jane" or "A; B; C")
+                // These are CC/To lists, not subject lines - but use first name as sender if needed
+                if (text.includes(';')) {
+                    const parts = text.split(';').map(p => p.trim());
+                    // Detect if any part contains an email address
+                    const hasEmails = parts.some(p => p.includes('@'));
+                    // Or if all parts look like names (start with capital, reasonably short)
+                    const looksLikeNames = parts.every(p => p.length > 0 && p.length < 40 && /^[A-Z]/.test(p));
+                    if ((hasEmails || looksLikeNames) && parts.length >= 2) {
+                        // Use first name as sender if we don't have one yet
+                        if (!from && parts[0] && !parts[0].includes('@')) {
+                            from = parts[0];
+                        }
+                        continue;
+                    }
+                }
+                // First non-sender span with title is likely subject
+                if (!subject) {
+                    subject = title || text;
+                }
+            }
 
-                // Preview: look for longer text content that's not the subject
-                const textSpans = item.querySelectorAll('span');
-                for (const span of textSpans) {{
-                    const text = span.textContent?.trim() || '';
-                    if (text.length > 50 && text !== subject && !text.includes('@')) {{
-                        preview = text;
-                        break;
-                    }}
-                }}
+            // Preview: look for longer text content that's not the subject
+            const textSpans = item.querySelectorAll('span');
+            for (const span of textSpans) {
+                const text = span.textContent?.trim() || '';
+                if (text.length > 50 && text !== subject && !text.includes('@')) {
+                    preview = text;
+                    break;
+                }
+            }
 
-                // Check for Unread marker
-                const isUnread = ariaLabel.toLowerCase().includes('unread');
+            // Check for Unread marker
+            const isUnread = ariaLabel.toLowerCase().includes('unread');
 
-                if (id) {{
-                    messages.push({{ id, subject, from, preview, labels, isUnread }});
-                }}
-            }});
-            return JSON.stringify(messages);
-        }})()
-    "#,
-        extract_labels = EXTRACT_LABELS_JS
-    );
+            if (id) {
+                messages.push({ id, subject, from, preview, labels, isUnread });
+            }
+        });
+        return JSON.stringify(messages);
+    })()
+"#;
 
+async fn evaluate_message_list_script(page: &Page) -> Result<String> {
+    let script = EXTRACT_MESSAGE_LIST_JS_TEMPLATE.replace("__EXTRACT_LABELS__", EXTRACT_LABELS_JS);
     let result = page.evaluate(script).await?;
-    let messages_str = result.into_value::<String>().unwrap_or_default();
-    let mut parsed: Vec<Message> = serde_json::from_str(&messages_str).unwrap_or_default();
+    Ok(result.into_value::<String>().unwrap_or_default())
+}
+
+fn parse_and_truncate_messages(messages_json: &str, max: u32) -> Vec<Message> {
+    let mut parsed: Vec<Message> = serde_json::from_str(messages_json).unwrap_or_default();
     parsed.truncate(max as usize);
-    Ok(parsed)
+    parsed
+}
+
+async fn extract_message_list(page: &Page, max: u32) -> Result<Vec<Message>> {
+    let messages_str = evaluate_message_list_script(page).await?;
+    Ok(parse_and_truncate_messages(&messages_str, max))
 }
 
 pub async fn list_messages(port: u16, max: u32) -> Result<Vec<Message>> {
@@ -179,4 +185,24 @@ pub async fn get_message(port: u16, id: &str) -> Result<Message> {
     let message_str = result.into_value::<String>().unwrap_or_default();
     let message: Message = serde_json::from_str(&message_str).context("Failed to parse message")?;
     Ok(message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_and_truncate_messages;
+
+    #[test]
+    fn parse_and_truncate_messages_limits_results() {
+        let json = r#"[{"id":"1"},{"id":"2"},{"id":"3"}]"#;
+        let messages = parse_and_truncate_messages(json, 2);
+        assert_eq!(messages.len(), 2);
+        assert_eq!(messages[0].id, "1");
+        assert_eq!(messages[1].id, "2");
+    }
+
+    #[test]
+    fn parse_and_truncate_messages_returns_empty_on_invalid_json() {
+        let messages = parse_and_truncate_messages("{invalid", 10);
+        assert!(messages.is_empty());
+    }
 }
