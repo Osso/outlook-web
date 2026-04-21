@@ -97,25 +97,27 @@ pub async fn get_browser_ws_url(port: u16) -> Result<String> {
 }
 
 /// Check if a browser process is already running
+fn browser_process_name(path: &str) -> Option<String> {
+    std::path::Path::new(path)
+        .file_name()
+        .map(|name| name.to_string_lossy().into_owned())
+}
+
+fn is_process_running(process_name: &str) -> bool {
+    Command::new("pgrep")
+        .arg("-x")
+        .arg(process_name)
+        .output()
+        .map(|output| output.status.success())
+        .unwrap_or(false)
+}
+
 fn is_browser_running() -> bool {
-    for (_, paths) in BROWSER_CANDIDATES {
-        for path in *paths {
-            if let Some(name) = std::path::Path::new(path).file_name() {
-                let name_str = name.to_string_lossy();
-                // Check if process is running using pgrep
-                if let Ok(output) = Command::new("pgrep")
-                    .arg("-x")
-                    .arg(name_str.as_ref())
-                    .output()
-                {
-                    if output.status.success() {
-                        return true;
-                    }
-                }
-            }
-        }
-    }
-    false
+    BROWSER_CANDIDATES
+        .iter()
+        .flat_map(|(_, paths)| paths.iter().copied())
+        .filter_map(browser_process_name)
+        .any(|process_name| is_process_running(&process_name))
 }
 
 /// Try to connect to browser, starting one if needed
@@ -319,4 +321,20 @@ pub async fn navigate_to_junk(page: &chromiumoxide::Page) -> Result<()> {
     }
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::browser_process_name;
+
+    #[test]
+    fn browser_process_name_extracts_filename() {
+        let process_name = browser_process_name("/usr/bin/google-chrome");
+        assert_eq!(process_name.as_deref(), Some("google-chrome"));
+    }
+
+    #[test]
+    fn browser_process_name_returns_none_for_root_path() {
+        assert_eq!(browser_process_name("/"), None);
+    }
 }
