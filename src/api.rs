@@ -103,6 +103,63 @@ async fn ensure_category_exists(page: &Page, id: &str, label: &str) -> Result<()
     reopen_context_menu_and_category_submenu(page, id).await
 }
 
+async fn find_first_message_id(page: &Page) -> Result<String> {
+    let first_msg_script = r#"
+        (() => {
+            const item = document.querySelector('[data-convid]');
+            return item?.getAttribute('data-convid') || null;
+        })()
+    "#;
+
+    let result = page.evaluate(first_msg_script).await?;
+    let msg_id: Option<String> = result.into_value().ok();
+    parse_first_message_id(msg_id)
+}
+
+fn parse_first_message_id(msg_id: Option<String>) -> Result<String> {
+    msg_id.ok_or_else(|| anyhow!("No messages found to open category menu"))
+}
+
+async fn open_manage_categories_dialog(page: &Page, msg_id: &str) -> Result<()> {
+    ensure_message_is_visible(page, msg_id).await?;
+    open_context_menu_for_message(page, msg_id).await?;
+    crate::menu::click_categorize(page, Some(800)).await?;
+    crate::menu::click_manage_categories(page, Some(1000)).await
+}
+
+async fn close_categories_dialog(page: &Page) -> Result<()> {
+    let close_script = r#"
+        (() => {
+            // Try close button first
+            const closeBtn = document.querySelector('[role="dialog"] button[aria-label*="Close"], [role="dialog"] button[aria-label*="close"]');
+            if (closeBtn) { closeBtn.click(); return true; }
+            // Try clicking backdrop/overlay
+            const backdrop = document.querySelector('[class*="overlay"], [class*="backdrop"]');
+            if (backdrop) { backdrop.click(); return true; }
+            // Click outside dialog
+            document.body.click();
+            return false;
+        })()
+    "#;
+
+    page.evaluate(close_script).await?;
+    tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
+    Ok(())
+}
+
+async fn get_categories_with_fallback(page: &Page) -> Result<Vec<String>> {
+    let categories = crate::menu::extract_categories_from_dialog(page).await?;
+    close_categories_dialog(page).await?;
+
+    if !categories.is_empty() {
+        return Ok(categories);
+    }
+
+    let fallback_categories = crate::menu::extract_categories_from_submenu(page).await?;
+    crate::browser::press_key(page, "Escape", None, None).await?;
+    Ok(fallback_categories)
+}
+
 impl Client {
     pub fn new(port: u16) -> Self {
         Self { port }
@@ -286,88 +343,19 @@ impl Client {
 
     pub async fn list_labels(&self) -> Result<Vec<String>> {
         use crate::browser::navigate_to_inbox;
-        use crate::menu;
 
         let browser = connect_or_start_browser(self.port).await?;
         let page = find_outlook_page(&browser).await?;
-
         navigate_to_inbox(&page).await?;
-
-        // Find any message to right-click
-        let first_msg_script = r#"
-            (() => {
-                const item = document.querySelector('[data-convid]');
-                return item?.getAttribute('data-convid') || null;
-            })()
-        "#;
-
-        let result = page.evaluate(first_msg_script).await?;
-        let msg_id: Option<String> = result.into_value().ok();
-
-        let msg_id =
-            msg_id.ok_or_else(|| anyhow::anyhow!("No messages found to open category menu"))?;
-
-        // Wait for message to be visible
-        if !menu::wait_for_message(&page, &msg_id).await? {
-            anyhow::bail!("Message not visible");
-        }
-
-        // Step 1: Right-click to open context menu
-        if !menu::is_context_menu_open(&page).await? {
-            let (x, y) = menu::get_message_position(&page, &msg_id)
-                .await?
-                .ok_or_else(|| anyhow::anyhow!("Message not found"))?;
-
-            menu::right_click(&page, x, y, Some(1000)).await?;
-
-            if !menu::is_context_menu_open(&page).await? {
-                anyhow::bail!("Context menu didn't open");
-            }
-        }
-
-        // Step 2: Click Categorize to open submenu
-        menu::click_categorize(&page, Some(800)).await?;
-
-        // Step 3: Click "Manage Categories" to open the full list
-        menu::click_manage_categories(&page, Some(1000)).await?;
-
-        // Step 4: Extract categories from the dialog
-        let categories = menu::extract_categories_from_dialog(&page).await?;
-
-        // Close dialog by clicking the X button or backdrop
-        let close_script = r#"
-            (() => {
-                // Try close button first
-                const closeBtn = document.querySelector('[role="dialog"] button[aria-label*="Close"], [role="dialog"] button[aria-label*="close"]');
-                if (closeBtn) { closeBtn.click(); return true; }
-                // Try clicking backdrop/overlay
-                const backdrop = document.querySelector('[class*="overlay"], [class*="backdrop"]');
-                if (backdrop) { backdrop.click(); return true; }
-                // Click outside dialog
-                document.body.click();
-                return false;
-            })()
-        "#;
-        page.evaluate(close_script).await?;
-        tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-
-        // If we didn't find categories in the dialog, fall back to the submenu items
-        if categories.is_empty() {
-            let fallback_categories = menu::extract_categories_from_submenu(&page).await?;
-
-            // Close menu by pressing Escape
-            crate::browser::press_key(&page, "Escape", None, None).await?;
-
-            return Ok(fallback_categories);
-        }
-
-        Ok(categories)
+        let msg_id = find_first_message_id(&page).await?;
+        open_manage_categories_dialog(&page, &msg_id).await?;
+        get_categories_with_fallback(&page).await
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use super::require_message_position;
+    use super::{parse_first_message_id, require_message_position};
 
     #[test]
     fn require_message_position_returns_coordinates() {
@@ -379,5 +367,17 @@ mod tests {
     fn require_message_position_fails_when_missing() {
         let err = require_message_position(None, "msg-1").unwrap_err();
         assert_eq!(err.to_string(), "Message not found: msg-1");
+    }
+
+    #[test]
+    fn parse_first_message_id_returns_value() {
+        let msg_id = parse_first_message_id(Some("abc-123".to_string())).unwrap();
+        assert_eq!(msg_id, "abc-123");
+    }
+
+    #[test]
+    fn parse_first_message_id_errors_without_value() {
+        let err = parse_first_message_id(None).unwrap_err();
+        assert_eq!(err.to_string(), "No messages found to open category menu");
     }
 }
