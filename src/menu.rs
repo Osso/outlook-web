@@ -6,6 +6,7 @@ use chromiumoxide::cdp::browser_protocol::input::{
 
 const MENU_ITEM_TEXT_PLACEHOLDER: &str = "__MENU_ITEM_TEXT__";
 const CATEGORY_LABEL_PLACEHOLDER: &str = "__CATEGORY_LABEL__";
+const MESSAGE_ID_PLACEHOLDER: &str = "__MESSAGE_ID__";
 
 const CLICK_MENU_ITEM_JS_TEMPLATE: &str = r#"
     (() => {
@@ -35,6 +36,20 @@ const IS_CATEGORY_VISIBLE_JS_TEMPLATE: &str = r#"
     })()
 "#;
 
+const WAIT_FOR_MESSAGE_JS_TEMPLATE: &str = r#"
+    (async () => {
+        const targetId = __MESSAGE_ID__;
+        for (let i = 0; i < 50; i++) {
+            const item = document.querySelector(`[data-convid="${targetId}"]`);
+            if (item && item.getBoundingClientRect().height > 0) {
+                return true;
+            }
+            await new Promise(r => setTimeout(r, 100));
+        }
+        return false;
+    })()
+"#;
+
 fn build_click_menu_item_script(text: &str) -> Result<String> {
     let target_text = serde_json::to_string(&text.to_lowercase())?;
     Ok(CLICK_MENU_ITEM_JS_TEMPLATE.replace(MENU_ITEM_TEXT_PLACEHOLDER, &target_text))
@@ -45,6 +60,11 @@ fn build_is_category_visible_script(label: &str) -> Result<String> {
     Ok(IS_CATEGORY_VISIBLE_JS_TEMPLATE.replace(CATEGORY_LABEL_PLACEHOLDER, &target_label))
 }
 
+fn build_wait_for_message_script(id: &str) -> Result<String> {
+    let message_id = serde_json::to_string(id)?;
+    Ok(WAIT_FOR_MESSAGE_JS_TEMPLATE.replace(MESSAGE_ID_PLACEHOLDER, &message_id))
+}
+
 async fn evaluate_click_menu_item(page: &Page, text: &str) -> Result<bool> {
     let script = build_click_menu_item_script(text)?;
     let result = page.evaluate(script).await?;
@@ -53,6 +73,12 @@ async fn evaluate_click_menu_item(page: &Page, text: &str) -> Result<bool> {
 
 async fn evaluate_is_category_visible(page: &Page, label: &str) -> Result<bool> {
     let script = build_is_category_visible_script(label)?;
+    let result = page.evaluate(script).await?;
+    Ok(result.into_value::<bool>().unwrap_or(false))
+}
+
+async fn evaluate_wait_for_message(page: &Page, id: &str) -> Result<bool> {
+    let script = build_wait_for_message_script(id)?;
     let result = page.evaluate(script).await?;
     Ok(result.into_value::<bool>().unwrap_or(false))
 }
@@ -251,24 +277,7 @@ pub async fn get_message_position(page: &Page, id: &str) -> Result<Option<(f64, 
 
 /// Wait for a message element to be visible
 pub async fn wait_for_message(page: &Page, id: &str) -> Result<bool> {
-    let script = format!(
-        r#"
-        (async () => {{
-            for (let i = 0; i < 50; i++) {{
-                const item = document.querySelector('[data-convid="{}"]');
-                if (item && item.getBoundingClientRect().height > 0) {{
-                    return true;
-                }}
-                await new Promise(r => setTimeout(r, 100));
-            }}
-            return false;
-        }})()
-        "#,
-        id
-    );
-
-    let result = page.evaluate(script).await?;
-    Ok(result.into_value::<bool>().unwrap_or(false))
+    evaluate_wait_for_message(page, id).await
 }
 
 /// Extract category names from the Manage Categories dialog
@@ -471,7 +480,10 @@ pub async fn click_category(page: &Page, label: &str, sleep_ms: Option<u64>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::{build_click_menu_item_script, build_is_category_visible_script};
+    use super::{
+        build_click_menu_item_script, build_is_category_visible_script,
+        build_wait_for_message_script,
+    };
 
     #[test]
     fn build_click_menu_item_script_replaces_placeholder() {
@@ -485,5 +497,12 @@ mod tests {
         let script = build_is_category_visible_script("Work").unwrap();
         assert!(script.contains("\"Work\""));
         assert!(!script.contains("__CATEGORY_LABEL__"));
+    }
+
+    #[test]
+    fn build_wait_for_message_script_replaces_placeholder() {
+        let script = build_wait_for_message_script("abc-123").unwrap();
+        assert!(script.contains("\"abc-123\""));
+        assert!(!script.contains("__MESSAGE_ID__"));
     }
 }
