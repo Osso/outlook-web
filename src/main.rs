@@ -329,6 +329,58 @@ async fn sync_labels(port: u16) -> Result<()> {
     Ok(())
 }
 
+fn format_test_page_url<E>(
+    url_result: std::result::Result<
+        std::result::Result<Option<String>, E>,
+        tokio::time::error::Elapsed,
+    >,
+) -> String {
+    match url_result {
+        Ok(Ok(Some(url))) => url,
+        Ok(Ok(None)) => "(no url)".to_string(),
+        Ok(Err(_)) => "(error getting url)".to_string(),
+        Err(_) => "(timeout getting url)".to_string(),
+    }
+}
+
+async fn get_test_page_title(page: &chromiumoxide::Page, timeout: std::time::Duration) -> String {
+    tokio::time::timeout(timeout, page.evaluate("document.title"))
+        .await
+        .ok()
+        .and_then(|result| result.ok())
+        .and_then(|result| result.into_value::<String>().ok())
+        .unwrap_or_else(|| "(no title)".to_string())
+}
+
+fn print_test_page(title: &str, url: &str) {
+    let marker = if url.contains("outlook") {
+        " <-- Outlook"
+    } else {
+        ""
+    };
+    println!("  {} [{}]{}", title, url, marker);
+}
+
+async fn find_outlook_tab_url(
+    browser_instance: &chromiumoxide::browser::Browser,
+    timeout: std::time::Duration,
+) -> Option<String> {
+    let page = browser::find_outlook_page(browser_instance).await.ok()?;
+    tokio::time::timeout(timeout, page.url())
+        .await
+        .ok()
+        .and_then(|result| result.ok())
+        .flatten()
+}
+
+fn print_outlook_tab_status(outlook_url: Option<String>) {
+    if let Some(url) = outlook_url {
+        println!("\nOutlook tab found: {}", url);
+    } else {
+        println!("\nNo Outlook tab found. Open Outlook in the browser.");
+    }
+}
+
 async fn test_connection(port: u16) -> Result<()> {
     let browser_instance = browser::connect_or_start_browser(port).await?;
     let pages = browser_instance.pages().await?;
@@ -339,37 +391,13 @@ async fn test_connection(port: u16) -> Result<()> {
     let timeout = std::time::Duration::from_secs(2);
     for page in &pages {
         let url_result = tokio::time::timeout(timeout, page.url()).await;
-        let url = match url_result {
-            Ok(Ok(Some(u))) => u,
-            Ok(Ok(None)) => "(no url)".to_string(),
-            Ok(Err(_)) => "(error getting url)".to_string(),
-            Err(_) => "(timeout getting url)".to_string(),
-        };
-        let is_outlook = url.contains("outlook");
-        let marker = if is_outlook { " <-- Outlook" } else { "" };
-        let title = tokio::time::timeout(timeout, page.evaluate("document.title"))
-            .await
-            .ok()
-            .and_then(|r| r.ok())
-            .and_then(|r| r.into_value::<String>().ok())
-            .unwrap_or_else(|| "(no title)".to_string());
-        println!("  {} [{}]{}", title, url, marker);
+        let url = format_test_page_url(url_result);
+        let title = get_test_page_title(page, timeout).await;
+        print_test_page(&title, &url);
     }
 
-    match browser::find_outlook_page(&browser_instance).await {
-        Ok(page) => {
-            let url = tokio::time::timeout(timeout, page.url())
-                .await
-                .ok()
-                .and_then(|r| r.ok())
-                .flatten()
-                .unwrap_or_default();
-            println!("\nOutlook tab found: {}", url);
-        }
-        Err(_) => {
-            println!("\nNo Outlook tab found. Open Outlook in the browser.");
-        }
-    }
+    let outlook_url = find_outlook_tab_url(&browser_instance, timeout).await;
+    print_outlook_tab_status(outlook_url);
 
     Ok(())
 }
