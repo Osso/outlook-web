@@ -7,6 +7,7 @@ use chromiumoxide::cdp::browser_protocol::input::{
 const MENU_ITEM_TEXT_PLACEHOLDER: &str = "__MENU_ITEM_TEXT__";
 const CATEGORY_LABEL_PLACEHOLDER: &str = "__CATEGORY_LABEL__";
 const MESSAGE_ID_PLACEHOLDER: &str = "__MESSAGE_ID__";
+const CLICK_CATEGORY_LABEL_PLACEHOLDER: &str = "__CLICK_CATEGORY_LABEL__";
 
 const CLICK_MENU_ITEM_JS_TEMPLATE: &str = r#"
     (() => {
@@ -50,6 +51,28 @@ const WAIT_FOR_MESSAGE_JS_TEMPLATE: &str = r#"
     })()
 "#;
 
+const CLICK_CATEGORY_JS_TEMPLATE: &str = r#"
+    (() => {
+        const targetLabel = __CLICK_CATEGORY_LABEL__;
+        const items = document.querySelectorAll('[role="menuitemcheckbox"], [role="menuitem"]');
+        for (const item of items) {
+            const text = item.textContent?.trim() || '';
+            if (!text.endsWith(targetLabel)) {
+                continue;
+            }
+
+            // Check if already applied (aria-checked="true")
+            if (item.getAttribute('aria-checked') === 'true') {
+                return 'already_set';
+            }
+
+            item.click();
+            return 'clicked';
+        }
+        return 'not_found';
+    })()
+"#;
+
 fn build_click_menu_item_script(text: &str) -> Result<String> {
     let target_text = serde_json::to_string(&text.to_lowercase())?;
     Ok(CLICK_MENU_ITEM_JS_TEMPLATE.replace(MENU_ITEM_TEXT_PLACEHOLDER, &target_text))
@@ -63,6 +86,11 @@ fn build_is_category_visible_script(label: &str) -> Result<String> {
 fn build_wait_for_message_script(id: &str) -> Result<String> {
     let message_id = serde_json::to_string(id)?;
     Ok(WAIT_FOR_MESSAGE_JS_TEMPLATE.replace(MESSAGE_ID_PLACEHOLDER, &message_id))
+}
+
+fn build_click_category_script(label: &str) -> Result<String> {
+    let category_label = serde_json::to_string(label)?;
+    Ok(CLICK_CATEGORY_JS_TEMPLATE.replace(CLICK_CATEGORY_LABEL_PLACEHOLDER, &category_label))
 }
 
 async fn evaluate_click_menu_item(page: &Page, text: &str) -> Result<bool> {
@@ -81,6 +109,19 @@ async fn evaluate_wait_for_message(page: &Page, id: &str) -> Result<bool> {
     let script = build_wait_for_message_script(id)?;
     let result = page.evaluate(script).await?;
     Ok(result.into_value::<bool>().unwrap_or(false))
+}
+
+async fn evaluate_click_category_status(page: &Page, label: &str) -> Result<String> {
+    let script = build_click_category_script(label)?;
+    let result = page.evaluate(script).await?;
+    Ok(result.into_value::<String>().unwrap_or_default())
+}
+
+fn ensure_click_category_status(status: &str, label: &str) -> Result<()> {
+    if status == "not_found" {
+        anyhow::bail!("Category not found: {}", label);
+    }
+    Ok(())
 }
 
 /// Open context menu on an element with retry logic for slower computers
@@ -438,36 +479,8 @@ pub async fn click_categorize(page: &Page, sleep_ms: Option<u64>) -> Result<()> 
 pub async fn click_category(page: &Page, label: &str, sleep_ms: Option<u64>) -> Result<()> {
     // Small delay to ensure submenu is fully rendered
     tokio::time::sleep(tokio::time::Duration::from_millis(200)).await;
-
-    // Click the specific category only if not already checked
-    let click_script = format!(
-        r#"
-        (() => {{
-            const items = document.querySelectorAll('[role="menuitemcheckbox"], [role="menuitem"]');
-            for (const item of items) {{
-                const text = item.textContent?.trim() || '';
-                if (text.endsWith('{label}')) {{
-                    // Check if already applied (aria-checked="true")
-                    if (item.getAttribute('aria-checked') === 'true') {{
-                        return 'already_set';
-                    }}
-                    item.click();
-                    return 'clicked';
-                }}
-            }}
-            return 'not_found';
-        }})()
-        "#,
-        label = label
-    );
-
-    let result = page.evaluate(click_script.as_str()).await?;
-    let status = result.into_value::<String>().unwrap_or_default();
-
-    if status == "not_found" {
-        anyhow::bail!("Category not found: {}", label);
-    }
-    // If "already_set" or "clicked", we're good
+    let status = evaluate_click_category_status(page, label).await?;
+    ensure_click_category_status(&status, label)?;
 
     let ms = sleep_ms.unwrap_or(300);
     tokio::time::sleep(tokio::time::Duration::from_millis(ms)).await;
@@ -481,8 +494,9 @@ pub async fn click_category(page: &Page, label: &str, sleep_ms: Option<u64>) -> 
 #[cfg(test)]
 mod tests {
     use super::{
-        build_click_menu_item_script, build_is_category_visible_script,
-        build_wait_for_message_script,
+        build_click_category_script, build_click_menu_item_script,
+        build_is_category_visible_script, build_wait_for_message_script,
+        ensure_click_category_status,
     };
 
     #[test]
@@ -504,5 +518,18 @@ mod tests {
         let script = build_wait_for_message_script("abc-123").unwrap();
         assert!(script.contains("\"abc-123\""));
         assert!(!script.contains("__MESSAGE_ID__"));
+    }
+
+    #[test]
+    fn build_click_category_script_replaces_placeholder() {
+        let script = build_click_category_script("Work").unwrap();
+        assert!(script.contains("\"Work\""));
+        assert!(!script.contains("__CLICK_CATEGORY_LABEL__"));
+    }
+
+    #[test]
+    fn ensure_click_category_status_rejects_not_found() {
+        let err = ensure_click_category_status("not_found", "Work").unwrap_err();
+        assert_eq!(err.to_string(), "Category not found: Work");
     }
 }
