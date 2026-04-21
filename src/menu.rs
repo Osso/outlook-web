@@ -4,6 +4,34 @@ use chromiumoxide::cdp::browser_protocol::input::{
     DispatchMouseEventParams, DispatchMouseEventType, MouseButton,
 };
 
+const MENU_ITEM_TEXT_PLACEHOLDER: &str = "__MENU_ITEM_TEXT__";
+
+const CLICK_MENU_ITEM_JS_TEMPLATE: &str = r#"
+    (() => {
+        const targetText = __MENU_ITEM_TEXT__;
+        const items = document.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"]');
+        for (const item of items) {
+            const itemText = item.textContent?.toLowerCase() || '';
+            if (itemText.includes(targetText)) {
+                item.click();
+                return true;
+            }
+        }
+        return false;
+    })()
+"#;
+
+fn build_click_menu_item_script(text: &str) -> Result<String> {
+    let target_text = serde_json::to_string(&text.to_lowercase())?;
+    Ok(CLICK_MENU_ITEM_JS_TEMPLATE.replace(MENU_ITEM_TEXT_PLACEHOLDER, &target_text))
+}
+
+async fn evaluate_click_menu_item(page: &Page, text: &str) -> Result<bool> {
+    let script = build_click_menu_item_script(text)?;
+    let result = page.evaluate(script).await?;
+    Ok(result.into_value::<bool>().unwrap_or(false))
+}
+
 /// Open context menu on an element with retry logic for slower computers
 pub async fn open_context_menu(page: &Page, selector: &str) -> Result<()> {
     const MAX_ATTEMPTS: u32 = 3;
@@ -72,25 +100,7 @@ pub async fn right_click_element(page: &Page, selector: &str, sleep_ms: Option<u
 
 /// Click on a menu item by text (partial match, case-insensitive)
 pub async fn click_menu_item(page: &Page, text: &str, sleep_ms: Option<u64>) -> Result<()> {
-    let script = format!(
-        r#"
-        (() => {{
-            const items = document.querySelectorAll('[role="menuitem"], [role="menuitemcheckbox"]');
-            for (const item of items) {{
-                const itemText = item.textContent?.toLowerCase() || '';
-                if (itemText.includes('{}')) {{
-                    item.click();
-                    return true;
-                }}
-            }}
-            return false;
-        }})()
-        "#,
-        text.to_lowercase()
-    );
-
-    let result = page.evaluate(script).await?;
-    let clicked = result.into_value::<bool>().unwrap_or(false);
+    let clicked = evaluate_click_menu_item(page, text).await?;
 
     if !clicked {
         anyhow::bail!("Menu item not found: {}", text);
@@ -448,4 +458,16 @@ pub async fn click_category(page: &Page, label: &str, sleep_ms: Option<u64>) -> 
     close_menus(page).await?;
 
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::build_click_menu_item_script;
+
+    #[test]
+    fn build_click_menu_item_script_replaces_placeholder() {
+        let script = build_click_menu_item_script("Mark As Read").unwrap();
+        assert!(script.contains("\"mark as read\""));
+        assert!(!script.contains("__MENU_ITEM_TEXT__"));
+    }
 }
