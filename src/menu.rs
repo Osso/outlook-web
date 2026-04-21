@@ -5,6 +5,7 @@ use chromiumoxide::cdp::browser_protocol::input::{
 };
 
 const MENU_ITEM_TEXT_PLACEHOLDER: &str = "__MENU_ITEM_TEXT__";
+const CATEGORY_LABEL_PLACEHOLDER: &str = "__CATEGORY_LABEL__";
 
 const CLICK_MENU_ITEM_JS_TEMPLATE: &str = r#"
     (() => {
@@ -21,13 +22,37 @@ const CLICK_MENU_ITEM_JS_TEMPLATE: &str = r#"
     })()
 "#;
 
+const IS_CATEGORY_VISIBLE_JS_TEMPLATE: &str = r#"
+    (() => {
+        const targetLabel = __CATEGORY_LABEL__;
+        const items = document.querySelectorAll('[role="menuitemcheckbox"], [role="menuitem"]');
+        for (const item of items) {
+            if (item.textContent?.endsWith(targetLabel)) {
+                return true;
+            }
+        }
+        return false;
+    })()
+"#;
+
 fn build_click_menu_item_script(text: &str) -> Result<String> {
     let target_text = serde_json::to_string(&text.to_lowercase())?;
     Ok(CLICK_MENU_ITEM_JS_TEMPLATE.replace(MENU_ITEM_TEXT_PLACEHOLDER, &target_text))
 }
 
+fn build_is_category_visible_script(label: &str) -> Result<String> {
+    let target_label = serde_json::to_string(label)?;
+    Ok(IS_CATEGORY_VISIBLE_JS_TEMPLATE.replace(CATEGORY_LABEL_PLACEHOLDER, &target_label))
+}
+
 async fn evaluate_click_menu_item(page: &Page, text: &str) -> Result<bool> {
     let script = build_click_menu_item_script(text)?;
+    let result = page.evaluate(script).await?;
+    Ok(result.into_value::<bool>().unwrap_or(false))
+}
+
+async fn evaluate_is_category_visible(page: &Page, label: &str) -> Result<bool> {
+    let script = build_is_category_visible_script(label)?;
     let result = page.evaluate(script).await?;
     Ok(result.into_value::<bool>().unwrap_or(false))
 }
@@ -114,23 +139,7 @@ pub async fn click_menu_item(page: &Page, text: &str, sleep_ms: Option<u64>) -> 
 
 /// Check if the category submenu is open and the specific category is visible
 pub async fn is_category_visible(page: &Page, label: &str) -> Result<bool> {
-    let script = format!(
-        r#"
-        (() => {{
-            const items = document.querySelectorAll('[role="menuitemcheckbox"], [role="menuitem"]');
-            for (const item of items) {{
-                if (item.textContent?.endsWith('{}')) {{
-                    return true;
-                }}
-            }}
-            return false;
-        }})()
-        "#,
-        label
-    );
-
-    let result = page.evaluate(script).await?;
-    Ok(result.into_value::<bool>().unwrap_or(false))
+    evaluate_is_category_visible(page, label).await
 }
 
 /// Check if a context menu is open (any menu with menuitems)
@@ -462,12 +471,19 @@ pub async fn click_category(page: &Page, label: &str, sleep_ms: Option<u64>) -> 
 
 #[cfg(test)]
 mod tests {
-    use super::build_click_menu_item_script;
+    use super::{build_click_menu_item_script, build_is_category_visible_script};
 
     #[test]
     fn build_click_menu_item_script_replaces_placeholder() {
         let script = build_click_menu_item_script("Mark As Read").unwrap();
         assert!(script.contains("\"mark as read\""));
         assert!(!script.contains("__MENU_ITEM_TEXT__"));
+    }
+
+    #[test]
+    fn build_is_category_visible_script_replaces_placeholder() {
+        let script = build_is_category_visible_script("Work").unwrap();
+        assert!(script.contains("\"Work\""));
+        assert!(!script.contains("__CATEGORY_LABEL__"));
     }
 }
