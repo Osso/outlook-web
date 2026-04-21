@@ -124,18 +124,36 @@ fn ensure_click_category_status(status: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
-/// Open context menu on an element with retry logic for slower computers
-pub async fn open_context_menu(page: &Page, selector: &str) -> Result<()> {
+#[derive(Debug, Clone, Copy)]
+enum ContextMenuTarget<'a> {
+    Selector(&'a str),
+    Coordinates { x: f64, y: f64 },
+}
+
+fn should_retry_context_menu_open(attempt: u32, max_attempts: u32) -> bool {
+    attempt < max_attempts
+}
+
+async fn trigger_context_menu_open(page: &Page, target: ContextMenuTarget<'_>) -> Result<()> {
+    match target {
+        ContextMenuTarget::Selector(selector) => {
+            right_click_element(page, selector, Some(500)).await
+        }
+        ContextMenuTarget::Coordinates { x, y } => right_click(page, x, y, Some(500)).await,
+    }
+}
+
+async fn open_context_menu_with_retry(page: &Page, target: ContextMenuTarget<'_>) -> Result<()> {
     const MAX_ATTEMPTS: u32 = 3;
 
     for attempt in 1..=MAX_ATTEMPTS {
-        right_click_element(page, selector, Some(500)).await?;
+        trigger_context_menu_open(page, target).await?;
 
         if is_context_menu_open(page).await? {
             return Ok(());
         }
 
-        if attempt < MAX_ATTEMPTS {
+        if should_retry_context_menu_open(attempt, MAX_ATTEMPTS) {
             tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
         }
     }
@@ -143,23 +161,14 @@ pub async fn open_context_menu(page: &Page, selector: &str) -> Result<()> {
     anyhow::bail!("Context menu didn't open after {} attempts", MAX_ATTEMPTS)
 }
 
+/// Open context menu on an element with retry logic for slower computers
+pub async fn open_context_menu(page: &Page, selector: &str) -> Result<()> {
+    open_context_menu_with_retry(page, ContextMenuTarget::Selector(selector)).await
+}
+
 /// Open context menu at coordinates with retry logic for slower computers
 pub async fn open_context_menu_at(page: &Page, x: f64, y: f64) -> Result<()> {
-    const MAX_ATTEMPTS: u32 = 3;
-
-    for attempt in 1..=MAX_ATTEMPTS {
-        right_click(page, x, y, Some(500)).await?;
-
-        if is_context_menu_open(page).await? {
-            return Ok(());
-        }
-
-        if attempt < MAX_ATTEMPTS {
-            tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-        }
-    }
-
-    anyhow::bail!("Context menu didn't open after {} attempts", MAX_ATTEMPTS)
+    open_context_menu_with_retry(page, ContextMenuTarget::Coordinates { x, y }).await
 }
 
 /// Right-click on an element by selector
@@ -496,7 +505,7 @@ mod tests {
     use super::{
         build_click_category_script, build_click_menu_item_script,
         build_is_category_visible_script, build_wait_for_message_script,
-        ensure_click_category_status,
+        ensure_click_category_status, should_retry_context_menu_open,
     };
 
     #[test]
@@ -531,5 +540,12 @@ mod tests {
     fn ensure_click_category_status_rejects_not_found() {
         let err = ensure_click_category_status("not_found", "Work").unwrap_err();
         assert_eq!(err.to_string(), "Category not found: Work");
+    }
+
+    #[test]
+    fn should_retry_context_menu_open_only_before_max_attempts() {
+        assert!(should_retry_context_menu_open(1, 3));
+        assert!(should_retry_context_menu_open(2, 3));
+        assert!(!should_retry_context_menu_open(3, 3));
     }
 }
