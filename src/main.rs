@@ -375,6 +375,15 @@ fn print_test_page(title: &str, url: &str) {
     println!("  {} [{}]{}", title, url, marker);
 }
 
+async fn print_test_pages(pages: &[chromiumoxide::Page], timeout: std::time::Duration) {
+    for page in pages {
+        let url_result = tokio::time::timeout(timeout, page.url()).await;
+        let url = format_test_page_url(url_result);
+        let title = get_test_page_title(page, timeout).await;
+        print_test_page(&title, &url);
+    }
+}
+
 async fn find_outlook_tab_url(
     browser_instance: &chromiumoxide::browser::Browser,
     timeout: std::time::Duration,
@@ -403,13 +412,7 @@ async fn test_connection(port: u16) -> Result<()> {
     println!("Found {} pages:", pages.len());
 
     let timeout = std::time::Duration::from_secs(2);
-    for page in &pages {
-        let url_result = tokio::time::timeout(timeout, page.url()).await;
-        let url = format_test_page_url(url_result);
-        let title = get_test_page_title(page, timeout).await;
-        print_test_page(&title, &url);
-    }
-
+    print_test_pages(&pages, timeout).await;
     let outlook_url = find_outlook_tab_url(&browser_instance, timeout).await;
     print_outlook_tab_status(outlook_url);
 
@@ -424,7 +427,7 @@ async fn inspect_dom(port: u16) -> Result<()> {
 
 #[cfg(test)]
 mod tests {
-    use super::resolve_port;
+    use super::{format_test_page_url, resolve_port};
 
     #[test]
     fn resolve_port_prefers_cli_argument() {
@@ -434,5 +437,29 @@ mod tests {
     #[test]
     fn resolve_port_falls_back_to_config_value() {
         assert_eq!(resolve_port(None, 9333), 9333);
+    }
+
+    #[test]
+    fn format_test_page_url_handles_missing_url() {
+        let url = format_test_page_url::<()>(Ok(Ok(None)));
+        assert_eq!(url, "(no url)");
+    }
+
+    #[test]
+    fn format_test_page_url_handles_timeout() {
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_time()
+            .build()
+            .unwrap();
+        let elapsed = runtime.block_on(async {
+            tokio::time::timeout(std::time::Duration::from_millis(1), async {
+                tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+            })
+            .await
+            .unwrap_err()
+        });
+
+        let url = format_test_page_url::<()>(Err(elapsed));
+        assert_eq!(url, "(timeout getting url)");
     }
 }
