@@ -176,6 +176,32 @@ async fn open_outlook_page(port: u16) -> Result<(Browser, Page)> {
     Ok((browser, page))
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MessageShortcutAction {
+    Archive,
+    Trash,
+}
+
+fn shortcut_key_for_action(action: MessageShortcutAction) -> &'static str {
+    match action {
+        MessageShortcutAction::Archive => "e",
+        MessageShortcutAction::Trash => "Delete",
+    }
+}
+
+async fn run_shortcut_action_on_message(
+    port: u16,
+    id: &str,
+    action: MessageShortcutAction,
+) -> Result<()> {
+    use crate::browser::{click_element, press_key};
+
+    let (_browser, page) = open_outlook_page(port).await?;
+    let selector = crate::browser::message_selector(id);
+    click_element(&page, &selector, None).await?;
+    press_key(&page, shortcut_key_for_action(action), None, None).await
+}
+
 impl Client {
     pub fn new(port: u16) -> Self {
         Self { port }
@@ -248,27 +274,11 @@ impl Client {
     }
 
     pub async fn archive(&self, id: &str) -> Result<()> {
-        use crate::browser::{click_element, press_key};
-
-        let browser = connect_or_start_browser(self.port).await?;
-        let page = find_outlook_page(&browser).await?;
-
-        let selector = crate::browser::message_selector(id);
-        click_element(&page, &selector, None).await?;
-        press_key(&page, "e", None, None).await?;
-        Ok(())
+        run_shortcut_action_on_message(self.port, id, MessageShortcutAction::Archive).await
     }
 
     pub async fn trash(&self, id: &str) -> Result<()> {
-        use crate::browser::{click_element, press_key};
-
-        let browser = connect_or_start_browser(self.port).await?;
-        let page = find_outlook_page(&browser).await?;
-
-        let selector = crate::browser::message_selector(id);
-        click_element(&page, &selector, None).await?;
-        press_key(&page, "Delete", None, None).await?;
-        Ok(())
+        run_shortcut_action_on_message(self.port, id, MessageShortcutAction::Trash).await
     }
 
     pub async fn mark_spam(&self, id: &str) -> Result<()> {
@@ -363,7 +373,10 @@ impl Client {
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_first_message_id, require_message_position};
+    use super::{
+        MessageShortcutAction, parse_first_message_id, require_message_position,
+        shortcut_key_for_action,
+    };
 
     #[test]
     fn require_message_position_returns_coordinates() {
@@ -387,5 +400,14 @@ mod tests {
     fn parse_first_message_id_errors_without_value() {
         let err = parse_first_message_id(None).unwrap_err();
         assert_eq!(err.to_string(), "No messages found to open category menu");
+    }
+
+    #[test]
+    fn shortcut_key_for_action_maps_archive_and_trash() {
+        assert_eq!(shortcut_key_for_action(MessageShortcutAction::Archive), "e");
+        assert_eq!(
+            shortcut_key_for_action(MessageShortcutAction::Trash),
+            "Delete"
+        );
     }
 }
