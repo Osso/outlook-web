@@ -164,6 +164,18 @@ fn parse_message(message_json: &str) -> Result<Message> {
     serde_json::from_str(message_json).context("Failed to parse message")
 }
 
+async fn open_message_by_id(page: &Page, id: &str) -> Result<()> {
+    use crate::browser::click_element;
+
+    let selector = crate::browser::message_selector(id);
+    click_element(page, &selector, Some(2000)).await
+}
+
+async fn read_selected_message(page: &Page) -> Result<Message> {
+    let message_str = evaluate_get_message_script(page).await?;
+    parse_message(&message_str)
+}
+
 async fn extract_message_list(page: &Page, max: u32) -> Result<Vec<Message>> {
     let messages_str = evaluate_message_list_script(page).await?;
     Ok(parse_and_truncate_messages(&messages_str, max))
@@ -186,15 +198,10 @@ pub async fn list_spam(port: u16, max: u32) -> Result<Vec<Message>> {
 }
 
 pub async fn get_message(port: u16, id: &str) -> Result<Message> {
-    use crate::browser::click_element;
-
     let browser = connect_or_start_browser(port).await?;
     let page = find_outlook_page(&browser).await?;
-
-    let selector = crate::browser::message_selector(id);
-    click_element(&page, &selector, Some(2000)).await?;
-    let message_str = evaluate_get_message_script(&page).await?;
-    parse_message(&message_str)
+    open_message_by_id(&page, id).await?;
+    read_selected_message(&page).await
 }
 
 #[cfg(test)]
