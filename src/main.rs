@@ -111,30 +111,44 @@ enum Commands {
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let cfg = config::load_config()?;
-    let port = cli.port.unwrap_or_else(|| cfg.port());
-
-    match cli.command {
-        Commands::Config { port: new_port } => configure(new_port)?,
-        Commands::List { max } => list_messages(port, max, cli.json).await?,
-        Commands::ListSpam { max } => list_spam_messages(port, max, cli.json).await?,
-        Commands::Read { id } => read_message(port, &id, cli.json).await?,
-        Commands::Archive { id } => archive_message(port, &id).await?,
-        Commands::Delete { id } => delete_message(port, &id).await?,
-        Commands::Spam { id } => spam_message(port, &id).await?,
-        Commands::Label { id, label } => label_message(port, &id, &label).await?,
-        Commands::Unlabel { id, label } => unlabel_message(port, &id, &label).await?,
-        Commands::Labels => list_labels(port, cli.json).await?,
-        Commands::Unspam { id } => unspam_message(port, &id).await?,
-        Commands::MarkRead { id } => mark_read(port, &id).await?,
-        Commands::MarkUnread { id } => mark_unread(port, &id).await?,
-        Commands::ClearLabels { id } => clear_labels(port, &id).await?,
-        Commands::Unsubscribe { id } => unsubscribe_message(port, &id).await?,
-        Commands::SyncLabels => sync_labels(port).await?,
-        Commands::Test => test_connection(port).await?,
-        Commands::Inspect => inspect_dom(port).await?,
-    }
+    let port = resolve_port(cli.port, cfg.port());
+    execute_command(cli.command, port, cli.json).await?;
 
     Ok(())
+}
+
+fn resolve_port(cli_port: Option<u16>, config_port: u16) -> u16 {
+    cli_port.unwrap_or(config_port)
+}
+
+async fn execute_command(command: Commands, port: u16, json: bool) -> Result<()> {
+    match command {
+        Commands::Config { port: new_port } => configure(new_port),
+        mail_command => execute_mail_command(mail_command, port, json).await,
+    }
+}
+
+async fn execute_mail_command(command: Commands, port: u16, json: bool) -> Result<()> {
+    match command {
+        Commands::List { max } => list_messages(port, max, json).await,
+        Commands::ListSpam { max } => list_spam_messages(port, max, json).await,
+        Commands::Read { id } => read_message(port, &id, json).await,
+        Commands::Archive { id } => archive_message(port, &id).await,
+        Commands::Delete { id } => delete_message(port, &id).await,
+        Commands::Spam { id } => spam_message(port, &id).await,
+        Commands::Label { id, label } => label_message(port, &id, &label).await,
+        Commands::Unlabel { id, label } => unlabel_message(port, &id, &label).await,
+        Commands::Labels => list_labels(port, json).await,
+        Commands::Unspam { id } => unspam_message(port, &id).await,
+        Commands::MarkRead { id } => mark_read(port, &id).await,
+        Commands::MarkUnread { id } => mark_unread(port, &id).await,
+        Commands::ClearLabels { id } => clear_labels(port, &id).await,
+        Commands::Unsubscribe { id } => unsubscribe_message(port, &id).await,
+        Commands::SyncLabels => sync_labels(port).await,
+        Commands::Test => test_connection(port).await,
+        Commands::Inspect => inspect_dom(port).await,
+        Commands::Config { .. } => unreachable!("config command handled in execute_command"),
+    }
 }
 
 fn configure(new_port: Option<u16>) -> Result<()> {
@@ -406,4 +420,19 @@ async fn inspect_dom(port: u16) -> Result<()> {
     let info = outlook_web::inspect::inspect_dom(port).await?;
     println!("{}", info);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::resolve_port;
+
+    #[test]
+    fn resolve_port_prefers_cli_argument() {
+        assert_eq!(resolve_port(Some(9555), 9222), 9555);
+    }
+
+    #[test]
+    fn resolve_port_falls_back_to_config_value() {
+        assert_eq!(resolve_port(None, 9333), 9333);
+    }
 }
