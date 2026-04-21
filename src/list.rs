@@ -97,6 +97,45 @@ const EXTRACT_MESSAGE_LIST_JS_TEMPLATE: &str = r#"
     })()
 "#;
 
+const GET_MESSAGE_JS_TEMPLATE: &str = r#"
+    (() => {
+        __EXTRACT_LABELS__
+        const labels = extractLabels(document);
+
+        // Get subject - prefer title attribute for full text
+        let subject = '';
+        const subjectEl = document.querySelector('.allowTextSelection, [class*="SubjectLine"], [class*="JdFsz"]');
+        if (subjectEl) {
+            subject = subjectEl.getAttribute('title') || subjectEl.textContent?.trim() || '';
+        }
+
+        // From
+        let from = '';
+        const senderEl = document.querySelector('[class*="Sender"], [class*="sender"], [class*="From"], button[class*="Persona"]');
+        if (senderEl) {
+            from = senderEl.textContent?.trim();
+        }
+        if (!from) {
+            const selected = document.querySelector('[data-convid][aria-selected="true"]');
+            if (selected) {
+                const label = selected.getAttribute('aria-label') || '';
+                const match = label.match(/^([^<]+?)(?:\s+(?:Re:|Fw:|New\s|Your\s|Microsoft|Amazon))/i);
+                if (match) from = match[1].trim();
+            }
+        }
+
+        // Body
+        const bodyEl = document.querySelector('div[role="document"]');
+        const body = bodyEl?.innerText?.trim();
+
+        // Get ID from selected item
+        const selected = document.querySelector('[data-convid][aria-selected="true"]');
+        const id = selected?.getAttribute('data-convid') || '';
+
+        return JSON.stringify({ id, subject, from, body, labels, isUnread: false });
+    })()
+"#;
+
 async fn evaluate_message_list_script(page: &Page) -> Result<String> {
     let script = EXTRACT_MESSAGE_LIST_JS_TEMPLATE.replace("__EXTRACT_LABELS__", EXTRACT_LABELS_JS);
     let result = page.evaluate(script).await?;
@@ -107,6 +146,16 @@ fn parse_and_truncate_messages(messages_json: &str, max: u32) -> Vec<Message> {
     let mut parsed: Vec<Message> = serde_json::from_str(messages_json).unwrap_or_default();
     parsed.truncate(max as usize);
     parsed
+}
+
+async fn evaluate_get_message_script(page: &Page) -> Result<String> {
+    let script = GET_MESSAGE_JS_TEMPLATE.replace("__EXTRACT_LABELS__", EXTRACT_LABELS_JS);
+    let result = page.evaluate(script).await?;
+    Ok(result.into_value::<String>().unwrap_or_default())
+}
+
+fn parse_message(message_json: &str) -> Result<Message> {
+    serde_json::from_str(message_json).context("Failed to parse message")
 }
 
 async fn extract_message_list(page: &Page, max: u32) -> Result<Vec<Message>> {
@@ -138,58 +187,13 @@ pub async fn get_message(port: u16, id: &str) -> Result<Message> {
 
     let selector = crate::browser::message_selector(id);
     click_element(&page, &selector, Some(2000)).await?;
-
-    let read_script = format!(
-        r#"
-        (() => {{
-            {extract_labels}
-            const labels = extractLabels(document);
-
-            // Get subject - prefer title attribute for full text
-            let subject = '';
-            const subjectEl = document.querySelector('.allowTextSelection, [class*="SubjectLine"], [class*="JdFsz"]');
-            if (subjectEl) {{
-                subject = subjectEl.getAttribute('title') || subjectEl.textContent?.trim() || '';
-            }}
-
-            // From
-            let from = '';
-            const senderEl = document.querySelector('[class*="Sender"], [class*="sender"], [class*="From"], button[class*="Persona"]');
-            if (senderEl) {{
-                from = senderEl.textContent?.trim();
-            }}
-            if (!from) {{
-                const selected = document.querySelector('[data-convid][aria-selected="true"]');
-                if (selected) {{
-                    const label = selected.getAttribute('aria-label') || '';
-                    const match = label.match(/^([^<]+?)(?:\s+(?:Re:|Fw:|New\s|Your\s|Microsoft|Amazon))/i);
-                    if (match) from = match[1].trim();
-                }}
-            }}
-
-            // Body
-            const bodyEl = document.querySelector('div[role="document"]');
-            const body = bodyEl?.innerText?.trim();
-
-            // Get ID from selected item
-            const selected = document.querySelector('[data-convid][aria-selected="true"]');
-            const id = selected?.getAttribute('data-convid') || '';
-
-            return JSON.stringify({{ id, subject, from, body, labels, isUnread: false }});
-        }})()
-    "#,
-        extract_labels = EXTRACT_LABELS_JS
-    );
-
-    let result = page.evaluate(read_script).await?;
-    let message_str = result.into_value::<String>().unwrap_or_default();
-    let message: Message = serde_json::from_str(&message_str).context("Failed to parse message")?;
-    Ok(message)
+    let message_str = evaluate_get_message_script(&page).await?;
+    parse_message(&message_str)
 }
 
 #[cfg(test)]
 mod tests {
-    use super::parse_and_truncate_messages;
+    use super::{parse_and_truncate_messages, parse_message};
 
     #[test]
     fn parse_and_truncate_messages_limits_results() {
@@ -204,5 +208,20 @@ mod tests {
     fn parse_and_truncate_messages_returns_empty_on_invalid_json() {
         let messages = parse_and_truncate_messages("{invalid", 10);
         assert!(messages.is_empty());
+    }
+
+    #[test]
+    fn parse_message_parses_valid_payload() {
+        let json =
+            r#"{"id":"abc","subject":"s","from":"f","body":"b","labels":["x"],"isUnread":false}"#;
+        let message = parse_message(json).unwrap();
+        assert_eq!(message.id, "abc");
+        assert_eq!(message.subject.as_deref(), Some("s"));
+    }
+
+    #[test]
+    fn parse_message_fails_on_invalid_payload() {
+        let err = parse_message("{invalid").unwrap_err();
+        assert!(err.to_string().contains("Failed to parse message"));
     }
 }
