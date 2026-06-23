@@ -1,14 +1,18 @@
 use crate::browser::{connect_or_start_browser, find_outlook_page};
 use anyhow::{Context, Result, anyhow};
+use base64::Engine;
 use chromiumoxide::Page;
 use chromiumoxide::browser::Browser;
+use quick_xml::Reader;
+use quick_xml::events::Event;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 mod owa;
 use owa::{
-    add_category, build_delete_action_body, build_mark_as_junk_body, build_move_action_body,
-    build_read_state_action_body, build_update_categories_body, remove_category,
+    add_category, build_delete_action_body, build_get_user_configuration_body,
+    build_mark_as_junk_body, build_move_action_body, build_read_state_action_body,
+    build_update_categories_body, remove_category,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -117,63 +121,6 @@ async fn ensure_category_exists(page: &Page, id: &str, label: &str) -> Result<()
     reopen_context_menu_and_category_submenu(page, id).await
 }
 
-async fn find_first_message_id(page: &Page) -> Result<String> {
-    let first_msg_script = r#"
-        (() => {
-            const item = document.querySelector('[data-convid]');
-            return item?.getAttribute('data-convid') || null;
-        })()
-    "#;
-
-    let result = page.evaluate(first_msg_script).await?;
-    let msg_id: Option<String> = result.into_value().ok();
-    parse_first_message_id(msg_id)
-}
-
-fn parse_first_message_id(msg_id: Option<String>) -> Result<String> {
-    msg_id.ok_or_else(|| anyhow!("No messages found to open category menu"))
-}
-
-async fn open_manage_categories_dialog(page: &Page, msg_id: &str) -> Result<()> {
-    ensure_message_is_visible(page, msg_id).await?;
-    open_context_menu_for_message(page, msg_id).await?;
-    crate::menu::click_categorize(page, Some(800)).await?;
-    crate::menu::click_manage_categories(page, Some(1000)).await
-}
-
-async fn close_categories_dialog(page: &Page) -> Result<()> {
-    let close_script = r#"
-        (() => {
-            // Try close button first
-            const closeBtn = document.querySelector('[role="dialog"] button[aria-label*="Close"], [role="dialog"] button[aria-label*="close"]');
-            if (closeBtn) { closeBtn.click(); return true; }
-            // Try clicking backdrop/overlay
-            const backdrop = document.querySelector('[class*="overlay"], [class*="backdrop"]');
-            if (backdrop) { backdrop.click(); return true; }
-            // Click outside dialog
-            document.body.click();
-            return false;
-        })()
-    "#;
-
-    page.evaluate(close_script).await?;
-    tokio::time::sleep(tokio::time::Duration::from_millis(300)).await;
-    Ok(())
-}
-
-async fn get_categories_with_fallback(page: &Page) -> Result<Vec<String>> {
-    let categories = crate::menu::extract_categories_from_dialog(page).await?;
-    close_categories_dialog(page).await?;
-
-    if !categories.is_empty() {
-        return Ok(categories);
-    }
-
-    let fallback_categories = crate::menu::extract_categories_from_submenu(page).await?;
-    crate::browser::press_key(page, "Escape", None, None).await?;
-    Ok(fallback_categories)
-}
-
 async fn apply_label_to_visible_message(page: &Page, id: &str, label: &str) -> Result<()> {
     crate::menu::close_menus(page).await?;
     settle_after_menu_interaction().await;
@@ -277,6 +224,81 @@ fn parse_apply_conversation_action_response(response_text: &str) -> Result<()> {
         response_code,
         response_class
     );
+}
+
+fn parse_category_list_response(response_text: &str) -> Result<Vec<String>> {
+    let response: Value = serde_json::from_str(response_text)
+        .context("Failed to parse GetUserConfiguration response")?;
+    let response_message = &response["Body"]["ResponseMessages"]["Items"][0];
+    ensure_owa_response_ok(response_message, "GetUserConfiguration")?;
+    let xml_data = response_message["UserConfiguration"]["XmlData"]
+        .as_str()
+        .ok_or_else(|| anyhow!("GetUserConfiguration response missing XmlData"))?;
+    let xml = decode_category_xml(xml_data)?;
+    parse_category_names_from_xml(&xml)
+}
+
+fn ensure_owa_response_ok(response_message: &Value, action: &str) -> Result<()> {
+    let response_code = response_message["ResponseCode"]
+        .as_str()
+        .unwrap_or("Unknown");
+    if response_code == "NoError" {
+        return Ok(());
+    }
+
+    let response_class = response_message["ResponseClass"]
+        .as_str()
+        .unwrap_or("Unknown");
+    anyhow::bail!("{} failed: {} ({})", action, response_code, response_class);
+}
+
+fn decode_category_xml(xml_data: &str) -> Result<String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(xml_data)
+        .context("Failed to decode CategoryList XmlData")?;
+    String::from_utf8(bytes).context("CategoryList XmlData was not UTF-8")
+}
+
+fn parse_category_names_from_xml(xml: &str) -> Result<Vec<String>> {
+    let mut reader = Reader::from_str(xml);
+    reader.config_mut().trim_text(true);
+    let mut labels = Vec::new();
+
+    loop {
+        let event = reader
+            .read_event()
+            .context("Failed to parse CategoryList XML")?;
+        match event {
+            Event::Empty(element) | Event::Start(element) => {
+                append_category_name(&reader, &element, &mut labels)?;
+            }
+            Event::Eof => return Ok(labels),
+            _ => {}
+        }
+    }
+}
+
+fn append_category_name(
+    reader: &Reader<&[u8]>,
+    element: &quick_xml::events::BytesStart<'_>,
+    labels: &mut Vec<String>,
+) -> Result<()> {
+    if element.name().as_ref() != b"category" {
+        return Ok(());
+    }
+
+    for attribute in element.attributes() {
+        let attribute = attribute.context("Failed to parse CategoryList XML attribute")?;
+        if attribute.key.as_ref() != b"name" {
+            continue;
+        }
+
+        let label = attribute
+            .decode_and_unescape_value(reader.decoder())
+            .context("Failed to decode category name")?;
+        labels.push(label.into_owned());
+    }
+    Ok(())
 }
 
 fn id_looks_like_conversation_id(id: &str) -> bool {
@@ -427,6 +449,25 @@ async fn run_update_categories_via_api(port: u16, id: &str, categories: &[String
         crate::rest::post_owa_urlpostdata(base_url, &token, &browser_headers, "UpdateItem", &body)
             .await?;
     parse_apply_conversation_action_response(&response_text)
+}
+
+async fn list_labels_via_api(port: u16) -> Result<Vec<String>> {
+    let (_browser, page) = open_outlook_page(port).await?;
+    let token = crate::rest::extract_outlook_api_token(&page)
+        .await?
+        .ok_or_else(|| anyhow!("Outlook API token not found"))?;
+    let browser_headers = crate::rest::extract_browser_request_headers(&page).await?;
+    let base_url = crate::rest::outlook_api_base_url(&page).await?;
+    let body = build_get_user_configuration_body();
+    let response_text = crate::rest::post_owa_urlpostdata(
+        base_url,
+        &token,
+        &browser_headers,
+        "GetUserConfiguration",
+        &body,
+    )
+    .await?;
+    parse_category_list_response(&response_text)
 }
 
 async fn run_label_change_via_api(port: u16, id: &str, label: &str, add: bool) -> Result<()> {
@@ -641,13 +682,7 @@ impl Client {
     }
 
     pub async fn list_labels(&self) -> Result<Vec<String>> {
-        use crate::browser::navigate_to_inbox;
-
-        let (_browser, page) = open_outlook_page(self.port).await?;
-        navigate_to_inbox(&page).await?;
-        let msg_id = find_first_message_id(&page).await?;
-        open_manage_categories_dialog(&page, &msg_id).await?;
-        get_categories_with_fallback(&page).await
+        list_labels_via_api(self.port).await
     }
 }
 

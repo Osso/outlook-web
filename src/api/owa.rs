@@ -75,6 +75,25 @@ pub(super) fn build_update_categories_body(
     })
 }
 
+pub(super) fn build_get_user_configuration_body() -> Value {
+    serde_json::json!({
+        "__type": "GetUserConfigurationJsonRequest:#Exchange",
+        "Header": json_request_headers(),
+        "Body": {
+            "__type": "GetUserConfigurationRequest:#Exchange",
+            "UserConfigurationName": {
+                "__type": "UserConfigurationNameType:#Exchange",
+                "Name": "CategoryList",
+                "BaseFolderId": {
+                    "__type": "DistinguishedFolderId:#Exchange",
+                    "Id": "calendar"
+                }
+            },
+            "UserConfigurationProperties": "All"
+        }
+    })
+}
+
 pub(super) fn add_category(categories: &[String], label: &str) -> Vec<String> {
     let mut updated = categories.to_vec();
     if !updated.iter().any(|category| category == label) {

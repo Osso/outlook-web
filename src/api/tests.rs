@@ -1,9 +1,9 @@
 use super::{
     MessageReadStateAction, MessageShortcutAction, OutlookItemIdentity, add_category,
-    build_delete_action_body, build_mark_as_junk_body, build_move_action_body,
-    build_read_state_action_body, build_update_categories_body, menu_item_for_read_state,
-    normalize_owa_id, parse_first_message_id, remove_category, require_message_position,
-    shortcut_key_for_action,
+    build_delete_action_body, build_get_user_configuration_body, build_mark_as_junk_body,
+    build_move_action_body, build_read_state_action_body, build_update_categories_body,
+    menu_item_for_read_state, normalize_owa_id, parse_category_list_response, remove_category,
+    require_message_position, shortcut_key_for_action,
 };
 
 #[test]
@@ -16,18 +16,6 @@ fn require_message_position_returns_coordinates() {
 fn require_message_position_fails_when_missing() {
     let err = require_message_position(None, "msg-1").unwrap_err();
     assert_eq!(err.to_string(), "Message not found: msg-1");
-}
-
-#[test]
-fn parse_first_message_id_returns_value() {
-    let msg_id = parse_first_message_id(Some("abc-123".to_string())).unwrap();
-    assert_eq!(msg_id, "abc-123");
-}
-
-#[test]
-fn parse_first_message_id_errors_without_value() {
-    let err = parse_first_message_id(None).unwrap_err();
-    assert_eq!(err.to_string(), "No messages found to open category menu");
 }
 
 #[test]
@@ -168,6 +156,66 @@ fn update_categories_body_allows_empty_categories() {
     assert_eq!(
         body["Body"]["ItemChanges"][0]["Updates"][0]["Item"]["Categories"],
         serde_json::json!([])
+    );
+}
+
+#[test]
+fn get_user_configuration_body_requests_category_list() {
+    let body = build_get_user_configuration_body();
+    let request = &body["Body"];
+    let configuration = &request["UserConfigurationName"];
+
+    assert_eq!(body["__type"], "GetUserConfigurationJsonRequest:#Exchange");
+    assert_eq!(request["__type"], "GetUserConfigurationRequest:#Exchange");
+    assert_eq!(configuration["Name"], "CategoryList");
+    assert_eq!(configuration["BaseFolderId"]["Id"], "calendar");
+    assert_eq!(request["UserConfigurationProperties"], "All");
+}
+
+#[test]
+fn parse_category_list_response_decodes_xml_names() {
+    let xml = r#"<?xml version="1.0" encoding="utf-8"?>
+        <categories>
+            <category name="Urgent" color="preset0" />
+            <category name="Security &amp; Account" color="preset1" />
+        </categories>"#;
+    let xml_data = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, xml);
+    let response = serde_json::json!({
+        "Body": {
+            "ResponseMessages": {
+                "Items": [{
+                    "ResponseCode": "NoError",
+                    "UserConfiguration": {
+                        "XmlData": xml_data
+                    }
+                }]
+            }
+        }
+    });
+
+    let labels = parse_category_list_response(&response.to_string()).unwrap();
+
+    assert_eq!(labels, ["Urgent", "Security & Account"]);
+}
+
+#[test]
+fn parse_category_list_response_reports_owa_errors() {
+    let response = serde_json::json!({
+        "Body": {
+            "ResponseMessages": {
+                "Items": [{
+                    "ResponseClass": "Error",
+                    "ResponseCode": "ErrorAccessDenied"
+                }]
+            }
+        }
+    });
+
+    let err = parse_category_list_response(&response.to_string()).unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "GetUserConfiguration failed: ErrorAccessDenied (Error)"
     );
 }
 
