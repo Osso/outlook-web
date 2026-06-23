@@ -2,6 +2,29 @@ use crate::api::Message;
 use crate::browser::{connect_or_start_browser, find_outlook_page, navigate_to_inbox};
 use anyhow::{Context, Result};
 use chromiumoxide::Page;
+use reqwest::Url;
+use serde::Deserialize;
+
+const OUTLOOK_API_SELECT_LIST: &str =
+    "Id,Subject,From,BodyPreview,IsRead,Categories,ReceivedDateTime";
+const OUTLOOK_API_SELECT_READ: &str = "Id,Subject,From,BodyPreview,Body,IsRead,Categories";
+const OUTLOOK_TOKEN_TARGET: &str = "service::outlook.office.com::mbi_ssl";
+const EXTRACT_OUTLOOK_API_TOKEN_JS: &str = r#"
+    (() => {
+        const target = "service::outlook.office.com::mbi_ssl";
+        for (let i = 0; i < localStorage.length; i++) {
+            const key = localStorage.key(i);
+            if (!key || !key.includes("|accesstoken|")) continue;
+            try {
+                const entry = JSON.parse(localStorage.getItem(key) || "{}");
+                if ((entry.target || "").toLowerCase() === target) {
+                    return entry.secret || "";
+                }
+            } catch (_) {}
+        }
+        return "";
+    })()
+"#;
 
 /// JavaScript function to extract labels from an element
 const EXTRACT_LABELS_JS: &str = r#"
@@ -164,6 +187,163 @@ fn parse_message(message_json: &str) -> Result<Message> {
     serde_json::from_str(message_json).context("Failed to parse message")
 }
 
+#[derive(Debug, Deserialize)]
+struct OutlookMessageList {
+    value: Vec<OutlookMessage>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OutlookMessage {
+    #[serde(rename = "Id")]
+    id: String,
+    #[serde(rename = "Subject")]
+    subject: Option<String>,
+    #[serde(rename = "From")]
+    from: Option<OutlookRecipient>,
+    #[serde(rename = "Body")]
+    body: Option<OutlookBody>,
+    #[serde(rename = "BodyPreview")]
+    body_preview: Option<String>,
+    #[serde(rename = "Categories", default)]
+    categories: Vec<String>,
+    #[serde(rename = "IsRead", default)]
+    is_read: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct OutlookRecipient {
+    #[serde(rename = "EmailAddress")]
+    email_address: Option<OutlookEmailAddress>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OutlookEmailAddress {
+    #[serde(rename = "Name")]
+    name: Option<String>,
+    #[serde(rename = "Address")]
+    address: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OutlookBody {
+    #[serde(rename = "Content")]
+    content: Option<String>,
+}
+
+fn non_empty_string(value: Option<String>) -> Option<String> {
+    value.and_then(|text| {
+        let trimmed = text.trim();
+        if trimmed.is_empty() { None } else { Some(text) }
+    })
+}
+
+fn outlook_sender_name(recipient: Option<OutlookRecipient>) -> Option<String> {
+    let email_address = recipient?.email_address?;
+    non_empty_string(email_address.name).or_else(|| non_empty_string(email_address.address))
+}
+
+fn outlook_message_to_message(message: OutlookMessage) -> Message {
+    Message {
+        id: message.id,
+        subject: message.subject,
+        from: outlook_sender_name(message.from),
+        body: message.body.and_then(|body| body.content),
+        preview: message.body_preview,
+        labels: message.categories,
+        is_unread: !message.is_read,
+    }
+}
+
+fn parse_outlook_message_list(message_json: &str) -> Result<Vec<Message>> {
+    let response: OutlookMessageList =
+        serde_json::from_str(message_json).context("Failed to parse Outlook message list")?;
+    Ok(response
+        .value
+        .into_iter()
+        .map(outlook_message_to_message)
+        .collect())
+}
+
+fn parse_outlook_message(message_json: &str) -> Result<Message> {
+    let message: OutlookMessage =
+        serde_json::from_str(message_json).context("Failed to parse Outlook message")?;
+    Ok(outlook_message_to_message(message))
+}
+
+async fn extract_outlook_api_token(page: &Page) -> Result<Option<String>> {
+    debug_assert!(EXTRACT_OUTLOOK_API_TOKEN_JS.contains(OUTLOOK_TOKEN_TARGET));
+    let result = page.evaluate(EXTRACT_OUTLOOK_API_TOKEN_JS).await?;
+    let token = result.into_value::<String>().unwrap_or_default();
+    Ok(non_empty_string(Some(token)))
+}
+
+async fn outlook_api_base_url(page: &Page) -> Result<&'static str> {
+    let page_url = page.url().await?.unwrap_or_default();
+    if page_url.contains("outlook.live.com") {
+        Ok("https://outlook.live.com")
+    } else {
+        Ok("https://outlook.office.com")
+    }
+}
+
+fn outlook_api_auth_header(token: &str) -> String {
+    format!("MSAuth1.0 usertoken=\"{}\", type=\"MSACT\"", token)
+}
+
+fn outlook_messages_url(base_url: &str, max: u32) -> Result<Url> {
+    let mut url = Url::parse(base_url)?.join("/api/v2.0/me/messages")?;
+    url.query_pairs_mut()
+        .append_pair("$top", &max.to_string())
+        .append_pair("$select", OUTLOOK_API_SELECT_LIST);
+    Ok(url)
+}
+
+fn outlook_message_url(base_url: &str, id: &str) -> Result<Url> {
+    let mut url = Url::parse(base_url)?.join("/api/v2.0/me/messages/")?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("Outlook API base URL cannot be a base"))?
+        .push(id);
+    url.query_pairs_mut()
+        .append_pair("$select", OUTLOOK_API_SELECT_READ);
+    Ok(url)
+}
+
+async fn get_outlook_api_text(url: Url, token: &str) -> Result<String> {
+    let response = reqwest::Client::new()
+        .get(url)
+        .header("Authorization", outlook_api_auth_header(token))
+        .header("Accept", "application/json")
+        .header("Prefer", "outlook.body-content-type=\"text\"")
+        .send()
+        .await
+        .context("Outlook API request failed")?
+        .error_for_status()
+        .context("Outlook API returned an error")?;
+
+    response
+        .text()
+        .await
+        .context("Failed to read Outlook API response")
+}
+
+async fn list_messages_via_api(page: &Page, max: u32) -> Result<Vec<Message>> {
+    let token = extract_outlook_api_token(page)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("Outlook API token not found"))?;
+    let base_url = outlook_api_base_url(page).await?;
+    let response_text = get_outlook_api_text(outlook_messages_url(base_url, max)?, &token).await?;
+    parse_outlook_message_list(&response_text)
+}
+
+async fn get_message_via_api(page: &Page, id: &str) -> Result<Message> {
+    let token = extract_outlook_api_token(page)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("Outlook API token not found"))?;
+    let base_url = outlook_api_base_url(page).await?;
+    let response_text = get_outlook_api_text(outlook_message_url(base_url, id)?, &token).await?;
+    parse_outlook_message(&response_text)
+}
+
 async fn open_message_by_id(page: &Page, id: &str) -> Result<()> {
     use crate::browser::click_element;
 
@@ -185,6 +365,11 @@ pub async fn list_messages(port: u16, max: u32) -> Result<Vec<Message>> {
     let browser = connect_or_start_browser(port).await?;
     let page = find_outlook_page(&browser).await?;
     navigate_to_inbox(&page).await?;
+
+    if let Ok(messages) = list_messages_via_api(&page, max).await {
+        return Ok(messages);
+    }
+
     extract_message_list(&page, max).await
 }
 
@@ -200,13 +385,21 @@ pub async fn list_spam(port: u16, max: u32) -> Result<Vec<Message>> {
 pub async fn get_message(port: u16, id: &str) -> Result<Message> {
     let browser = connect_or_start_browser(port).await?;
     let page = find_outlook_page(&browser).await?;
+
+    if let Ok(message) = get_message_via_api(&page, id).await {
+        return Ok(message);
+    }
+
     open_message_by_id(&page, id).await?;
     read_selected_message(&page).await
 }
 
 #[cfg(test)]
 mod tests {
-    use super::{parse_and_truncate_messages, parse_message, render_script_template};
+    use super::{
+        parse_and_truncate_messages, parse_message, parse_outlook_message,
+        parse_outlook_message_list, render_script_template,
+    };
 
     #[test]
     fn parse_and_truncate_messages_limits_results() {
@@ -243,5 +436,64 @@ mod tests {
         let rendered = render_script_template("__EXTRACT_LABELS__ return 1;");
         assert!(rendered.contains("function extractLabels(el)"));
         assert!(!rendered.contains("__EXTRACT_LABELS__"));
+    }
+
+    #[test]
+    fn parse_outlook_message_list_maps_api_fields() {
+        let json = r#"{
+            "@odata.context": "https://outlook.live.com/api/v2.0/$metadata#Me/Messages",
+            "value": [{
+                "Id": "api-1",
+                "Subject": "Hello",
+                "From": {
+                    "EmailAddress": {
+                        "Name": "Sender Name",
+                        "Address": "sender@example.com"
+                    }
+                },
+                "BodyPreview": "Preview text",
+                "Categories": ["Work", "Receipts"],
+                "IsRead": false
+            }]
+        }"#;
+
+        let messages = parse_outlook_message_list(json).unwrap();
+
+        assert_eq!(messages.len(), 1);
+        assert_eq!(messages[0].id, "api-1");
+        assert_eq!(messages[0].subject.as_deref(), Some("Hello"));
+        assert_eq!(messages[0].from.as_deref(), Some("Sender Name"));
+        assert_eq!(messages[0].preview.as_deref(), Some("Preview text"));
+        assert_eq!(messages[0].labels, ["Work", "Receipts"]);
+        assert!(messages[0].is_unread);
+        assert_eq!(messages[0].body, None);
+    }
+
+    #[test]
+    fn parse_outlook_message_maps_body_and_falls_back_to_address() {
+        let json = r#"{
+            "Id": "api-2",
+            "Subject": "Read me",
+            "From": {
+                "EmailAddress": {
+                    "Name": "",
+                    "Address": "sender@example.com"
+                }
+            },
+            "BodyPreview": "Preview",
+            "Body": {
+                "ContentType": "HTML",
+                "Content": "<p>Full body</p>"
+            },
+            "Categories": [],
+            "IsRead": true
+        }"#;
+
+        let message = parse_outlook_message(json).unwrap();
+
+        assert_eq!(message.id, "api-2");
+        assert_eq!(message.from.as_deref(), Some("sender@example.com"));
+        assert_eq!(message.body.as_deref(), Some("<p>Full body</p>"));
+        assert!(!message.is_unread);
     }
 }
