@@ -2,7 +2,8 @@ use crate::api::Message;
 use crate::browser::{connect_or_start_browser, find_outlook_page, navigate_to_inbox};
 use crate::rest::{
     OUTLOOK_API_SELECT_READ, add_select_query, extract_outlook_api_token, get_outlook_api_text,
-    non_empty_string, outlook_api_base_url, outlook_message_url, outlook_messages_url,
+    non_empty_string, outlook_api_base_url, outlook_folder_messages_url, outlook_message_url,
+    outlook_messages_url,
 };
 use anyhow::{Context, Result};
 use chromiumoxide::Page;
@@ -257,6 +258,16 @@ async fn list_messages_via_api(page: &Page, max: u32) -> Result<Vec<Message>> {
     parse_outlook_message_list(&response_text)
 }
 
+async fn list_spam_via_api(page: &Page, max: u32) -> Result<Vec<Message>> {
+    let token = extract_outlook_api_token(page)
+        .await?
+        .ok_or_else(|| anyhow::anyhow!("Outlook API token not found"))?;
+    let base_url = outlook_api_base_url(page).await?;
+    let url = outlook_folder_messages_url(base_url, "junkemail", max)?;
+    let response_text = get_outlook_api_text(url, &token).await?;
+    parse_outlook_message_list(&response_text)
+}
+
 async fn get_message_via_api(page: &Page, id: &str) -> Result<Message> {
     let token = extract_outlook_api_token(page)
         .await?
@@ -301,6 +312,11 @@ pub async fn list_spam(port: u16, max: u32) -> Result<Vec<Message>> {
 
     let browser = connect_or_start_browser(port).await?;
     let page = find_outlook_page(&browser).await?;
+
+    if let Ok(messages) = list_spam_via_api(&page, max).await {
+        return Ok(messages);
+    }
+
     navigate_to_junk(&page).await?;
     extract_message_list(&page, max).await
 }

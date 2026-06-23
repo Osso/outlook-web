@@ -1,0 +1,130 @@
+use super::{
+    MessageReadStateAction, MessageShortcutAction, build_delete_action_body,
+    build_mark_as_junk_body, build_move_action_body, build_read_state_action_body,
+    menu_item_for_read_state, normalize_owa_id, parse_first_message_id, require_message_position,
+    shortcut_key_for_action,
+};
+
+#[test]
+fn require_message_position_returns_coordinates() {
+    let result = require_message_position(Some((12.5, 33.0)), "msg-1");
+    assert_eq!(result.unwrap(), (12.5, 33.0));
+}
+
+#[test]
+fn require_message_position_fails_when_missing() {
+    let err = require_message_position(None, "msg-1").unwrap_err();
+    assert_eq!(err.to_string(), "Message not found: msg-1");
+}
+
+#[test]
+fn parse_first_message_id_returns_value() {
+    let msg_id = parse_first_message_id(Some("abc-123".to_string())).unwrap();
+    assert_eq!(msg_id, "abc-123");
+}
+
+#[test]
+fn parse_first_message_id_errors_without_value() {
+    let err = parse_first_message_id(None).unwrap_err();
+    assert_eq!(err.to_string(), "No messages found to open category menu");
+}
+
+#[test]
+fn shortcut_key_for_action_maps_archive_and_trash() {
+    assert_eq!(shortcut_key_for_action(MessageShortcutAction::Archive), "e");
+    assert_eq!(
+        shortcut_key_for_action(MessageShortcutAction::Trash),
+        "Delete"
+    );
+}
+
+#[test]
+fn menu_item_for_read_state_maps_read_and_unread() {
+    assert_eq!(
+        menu_item_for_read_state(MessageReadStateAction::MarkRead),
+        "mark as read"
+    );
+    assert_eq!(
+        menu_item_for_read_state(MessageReadStateAction::MarkUnread),
+        "mark as unread"
+    );
+}
+
+#[test]
+fn read_state_action_body_sets_conversation_id_and_state() {
+    let read_body =
+        build_read_state_action_body("conversation-1", true, "2026-06-23T09:13:19.000Z");
+    let unread_body =
+        build_read_state_action_body("conversation-1", false, "2026-06-23T09:13:19.000Z");
+
+    assert_eq!(
+        read_body["Body"]["ConversationActions"][0]["Action"],
+        "SetReadState"
+    );
+    assert_eq!(
+        read_body["Body"]["ConversationActions"][0]["ConversationId"]["Id"],
+        "conversation-1"
+    );
+    assert_eq!(read_body["Body"]["ConversationActions"][0]["IsRead"], true);
+    assert_eq!(
+        unread_body["Body"]["ConversationActions"][0]["IsRead"],
+        false
+    );
+}
+
+#[test]
+fn move_action_body_sets_archive_destination() {
+    let body = build_move_action_body("conversation-1", "archive", "2026-06-23T09:13:19.000Z");
+    let action = &body["Body"]["ConversationActions"][0];
+
+    assert_eq!(action["Action"], "Move");
+    assert_eq!(action["ConversationId"]["Id"], "conversation-1");
+    assert_eq!(
+        action["DestinationFolderId"]["BaseFolderId"]["__type"],
+        "DistinguishedFolderId:#Exchange"
+    );
+    assert_eq!(
+        action["DestinationFolderId"]["BaseFolderId"]["Id"],
+        "archive"
+    );
+    assert_eq!(
+        action["ConversationLastSyncTime"],
+        "2026-06-23T09:13:19.000Z"
+    );
+}
+
+#[test]
+fn delete_action_body_moves_to_deleted_items() {
+    let body = build_delete_action_body("conversation-1", "2026-06-23T09:13:19.000Z");
+    let action = &body["Body"]["ConversationActions"][0];
+
+    assert_eq!(action["Action"], "Delete");
+    assert_eq!(action["ConversationId"]["Id"], "conversation-1");
+    assert_eq!(action["DeleteType"], "MoveToDeletedItems");
+    assert_eq!(
+        action["ConversationLastSyncTime"],
+        "2026-06-23T09:13:19.000Z"
+    );
+}
+
+#[test]
+fn mark_as_junk_body_sets_item_identity_and_report_flags() {
+    let body = build_mark_as_junk_body("item-1", "change-1", true);
+    let request = &body["Body"];
+    let item = &request["ItemIds"][0];
+
+    assert_eq!(body["__type"], "MarkAsJunkJsonRequest:#Exchange");
+    assert_eq!(request["__type"], "MarkAsJunkRequest:#Exchange");
+    assert_eq!(item["__type"], "ItemId:#Exchange");
+    assert_eq!(item["Id"], "item-1");
+    assert_eq!(item["ChangeKey"], "change-1");
+    assert_eq!(request["IsJunk"], true);
+    assert_eq!(request["MoveItem"], true);
+    assert_eq!(request["SendCopy"], false);
+    assert_eq!(request["JunkMessageHeader"], "Outlook junk mail report");
+}
+
+#[test]
+fn normalize_owa_id_converts_base64url_characters() {
+    assert_eq!(normalize_owa_id("AQQk-abc_def=="), "AQQk/abc+def==");
+}

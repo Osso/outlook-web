@@ -121,6 +121,18 @@ pub fn outlook_messages_url(base_url: &str, max: u32) -> Result<Url> {
     Ok(url)
 }
 
+pub fn outlook_folder_messages_url(base_url: &str, folder_id: &str, max: u32) -> Result<Url> {
+    let mut url = Url::parse(base_url)?.join("/api/v2.0/me/mailfolders/")?;
+    url.path_segments_mut()
+        .map_err(|_| anyhow::anyhow!("Outlook API base URL cannot be a base"))?
+        .push(folder_id)
+        .push("messages");
+    url.query_pairs_mut()
+        .append_pair("$top", &max.to_string())
+        .append_pair("$select", OUTLOOK_API_SELECT_LIST);
+    Ok(url)
+}
+
 pub fn add_select_query(mut url: Url, fields: &str) -> Url {
     url.query_pairs_mut().append_pair("$select", fields);
     url

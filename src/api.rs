@@ -207,6 +207,14 @@ struct OutlookConversationId {
     conversation_id: String,
 }
 
+#[derive(Debug, Deserialize)]
+struct OutlookItemIdentity {
+    #[serde(rename = "Id")]
+    id: String,
+    #[serde(rename = "ChangeKey")]
+    change_key: String,
+}
+
 fn shortcut_key_for_action(action: MessageShortcutAction) -> &'static str {
     match action {
         MessageShortcutAction::Archive => "e",
@@ -309,6 +317,35 @@ fn build_delete_action_body(conversation_id: &str, last_sync_time: &str) -> Valu
     build_apply_conversation_action_body(action)
 }
 
+fn build_mark_as_junk_body(item_id: &str, change_key: &str, is_junk: bool) -> Value {
+    serde_json::json!({
+        "__type": "MarkAsJunkJsonRequest:#Exchange",
+        "Header": {
+            "__type": "JsonRequestHeaders:#Exchange",
+            "RequestServerVersion": "V2018_01_08",
+            "TimeZoneContext": {
+                "__type": "TimeZoneContext:#Exchange",
+                "TimeZoneDefinition": {
+                    "__type": "TimeZoneDefinitionType:#Exchange",
+                    "Id": "Central Standard Time"
+                }
+            }
+        },
+        "Body": {
+            "__type": "MarkAsJunkRequest:#Exchange",
+            "ItemIds": [{
+                "__type": "ItemId:#Exchange",
+                "Id": item_id,
+                "ChangeKey": change_key
+            }],
+            "IsJunk": is_junk,
+            "MoveItem": true,
+            "SendCopy": false,
+            "JunkMessageHeader": "Outlook junk mail report"
+        }
+    })
+}
+
 fn parse_apply_conversation_action_response(response_text: &str) -> Result<()> {
     let response: Value = serde_json::from_str(response_text)
         .context("Failed to parse ApplyConversationAction response")?;
@@ -351,6 +388,26 @@ async fn resolve_conversation_id(base_url: &str, token: &str, id: &str) -> Resul
     let response: OutlookConversationId =
         serde_json::from_str(&response_text).context("Failed to parse Outlook conversation id")?;
     Ok(normalize_owa_id(&response.conversation_id))
+}
+
+async fn resolve_item_identity(
+    base_url: &str,
+    token: &str,
+    id: &str,
+) -> Result<OutlookItemIdentity> {
+    if id_looks_like_conversation_id(id) {
+        anyhow::bail!("MarkAsJunk requires a message id, got a conversation id");
+    }
+
+    let url = crate::rest::add_select_query(
+        crate::rest::outlook_message_url(base_url, id)?,
+        "Id,ChangeKey",
+    );
+    let response_text = crate::rest::get_outlook_api_text(url, token).await?;
+    let mut response: OutlookItemIdentity =
+        serde_json::from_str(&response_text).context("Failed to parse Outlook item identity")?;
+    response.id = normalize_owa_id(&response.id);
+    Ok(response)
 }
 
 async fn run_shortcut_action_on_message(
@@ -427,6 +484,21 @@ async fn run_move_action_via_api(port: u16, id: &str, action: MessageMoveAction)
         &body,
     )
     .await?;
+    parse_apply_conversation_action_response(&response_text)
+}
+
+async fn run_mark_as_junk_via_api(port: u16, id: &str, is_junk: bool) -> Result<()> {
+    let (_browser, page) = open_outlook_page(port).await?;
+    let token = crate::rest::extract_outlook_api_token(&page)
+        .await?
+        .ok_or_else(|| anyhow!("Outlook API token not found"))?;
+    let browser_headers = crate::rest::extract_browser_request_headers(&page).await?;
+    let base_url = crate::rest::outlook_api_base_url(&page).await?;
+    let item = resolve_item_identity(base_url, &token, id).await?;
+    let body = build_mark_as_junk_body(&item.id, &item.change_key, is_junk);
+    let response_text =
+        crate::rest::post_owa_urlpostdata(base_url, &token, &browser_headers, "MarkAsJunk", &body)
+            .await?;
     parse_apply_conversation_action_response(&response_text)
 }
 
@@ -522,6 +594,12 @@ impl Client {
     }
 
     pub async fn mark_spam(&self, id: &str) -> Result<()> {
+        match run_mark_as_junk_via_api(self.port, id, true).await {
+            Ok(()) => return Ok(()),
+            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
+            Err(_) => {}
+        }
+
         use crate::menu::{click_menu_item, open_context_menu};
 
         let browser = connect_or_start_browser(self.port).await?;
@@ -607,118 +685,4 @@ impl Client {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        MessageReadStateAction, MessageShortcutAction, build_delete_action_body,
-        build_move_action_body, build_read_state_action_body, menu_item_for_read_state,
-        normalize_owa_id, parse_first_message_id, require_message_position,
-        shortcut_key_for_action,
-    };
-
-    #[test]
-    fn require_message_position_returns_coordinates() {
-        let result = require_message_position(Some((12.5, 33.0)), "msg-1");
-        assert_eq!(result.unwrap(), (12.5, 33.0));
-    }
-
-    #[test]
-    fn require_message_position_fails_when_missing() {
-        let err = require_message_position(None, "msg-1").unwrap_err();
-        assert_eq!(err.to_string(), "Message not found: msg-1");
-    }
-
-    #[test]
-    fn parse_first_message_id_returns_value() {
-        let msg_id = parse_first_message_id(Some("abc-123".to_string())).unwrap();
-        assert_eq!(msg_id, "abc-123");
-    }
-
-    #[test]
-    fn parse_first_message_id_errors_without_value() {
-        let err = parse_first_message_id(None).unwrap_err();
-        assert_eq!(err.to_string(), "No messages found to open category menu");
-    }
-
-    #[test]
-    fn shortcut_key_for_action_maps_archive_and_trash() {
-        assert_eq!(shortcut_key_for_action(MessageShortcutAction::Archive), "e");
-        assert_eq!(
-            shortcut_key_for_action(MessageShortcutAction::Trash),
-            "Delete"
-        );
-    }
-
-    #[test]
-    fn menu_item_for_read_state_maps_read_and_unread() {
-        assert_eq!(
-            menu_item_for_read_state(MessageReadStateAction::MarkRead),
-            "mark as read"
-        );
-        assert_eq!(
-            menu_item_for_read_state(MessageReadStateAction::MarkUnread),
-            "mark as unread"
-        );
-    }
-
-    #[test]
-    fn read_state_action_body_sets_conversation_id_and_state() {
-        let read_body =
-            build_read_state_action_body("conversation-1", true, "2026-06-23T09:13:19.000Z");
-        let unread_body =
-            build_read_state_action_body("conversation-1", false, "2026-06-23T09:13:19.000Z");
-
-        assert_eq!(
-            read_body["Body"]["ConversationActions"][0]["Action"],
-            "SetReadState"
-        );
-        assert_eq!(
-            read_body["Body"]["ConversationActions"][0]["ConversationId"]["Id"],
-            "conversation-1"
-        );
-        assert_eq!(read_body["Body"]["ConversationActions"][0]["IsRead"], true);
-        assert_eq!(
-            unread_body["Body"]["ConversationActions"][0]["IsRead"],
-            false
-        );
-    }
-
-    #[test]
-    fn move_action_body_sets_archive_destination() {
-        let body = build_move_action_body("conversation-1", "archive", "2026-06-23T09:13:19.000Z");
-        let action = &body["Body"]["ConversationActions"][0];
-
-        assert_eq!(action["Action"], "Move");
-        assert_eq!(action["ConversationId"]["Id"], "conversation-1");
-        assert_eq!(
-            action["DestinationFolderId"]["BaseFolderId"]["__type"],
-            "DistinguishedFolderId:#Exchange"
-        );
-        assert_eq!(
-            action["DestinationFolderId"]["BaseFolderId"]["Id"],
-            "archive"
-        );
-        assert_eq!(
-            action["ConversationLastSyncTime"],
-            "2026-06-23T09:13:19.000Z"
-        );
-    }
-
-    #[test]
-    fn delete_action_body_moves_to_deleted_items() {
-        let body = build_delete_action_body("conversation-1", "2026-06-23T09:13:19.000Z");
-        let action = &body["Body"]["ConversationActions"][0];
-
-        assert_eq!(action["Action"], "Delete");
-        assert_eq!(action["ConversationId"]["Id"], "conversation-1");
-        assert_eq!(action["DeleteType"], "MoveToDeletedItems");
-        assert_eq!(
-            action["ConversationLastSyncTime"],
-            "2026-06-23T09:13:19.000Z"
-        );
-    }
-
-    #[test]
-    fn normalize_owa_id_converts_base64url_characters() {
-        assert_eq!(normalize_owa_id("AQQk-abc_def=="), "AQQk/abc+def==");
-    }
-}
+mod tests;
