@@ -49,6 +49,7 @@ const EXTRACT_BROWSER_REQUEST_HEADERS_JS: &str = r#"
 pub struct BrowserRequestHeaders {
     pub user_agent: String,
     pub accept_language: String,
+    pub cookie: Option<String>,
     pub sec_ch_ua: Option<String>,
     pub sec_ch_ua_mobile: Option<String>,
     pub sec_ch_ua_platform: Option<String>,
@@ -70,9 +71,25 @@ pub async fn extract_outlook_api_token(page: &Page) -> Result<Option<String>> {
 
 pub async fn extract_browser_request_headers(page: &Page) -> Result<BrowserRequestHeaders> {
     let result = page.evaluate(EXTRACT_BROWSER_REQUEST_HEADERS_JS).await?;
-    result
+    let mut headers = result
         .into_value::<BrowserRequestHeaders>()
-        .context("Failed to read browser request headers")
+        .context("Failed to read browser request headers")?;
+    headers.cookie = extract_cookie_header(page).await?;
+    Ok(headers)
+}
+
+async fn extract_cookie_header(page: &Page) -> Result<Option<String>> {
+    let cookies = page
+        .get_cookies()
+        .await
+        .context("Failed to read browser cookies")?;
+    let cookie_header = cookies
+        .iter()
+        .filter(|cookie| !cookie.name.is_empty())
+        .map(|cookie| format!("{}={}", cookie.name, cookie.value))
+        .collect::<Vec<_>>()
+        .join("; ");
+    Ok(non_empty_string(Some(cookie_header)))
 }
 
 pub async fn outlook_api_base_url(page: &Page) -> Result<&'static str> {
@@ -178,7 +195,10 @@ fn owa_action_headers(
         "Authorization",
         HeaderValue::from_str(&outlook_api_auth_header(token))?,
     );
-    headers.insert("Accept", HeaderValue::from_static("application/json"));
+    headers.insert(
+        "Accept",
+        HeaderValue::from_static("application/json, text/plain, */*"),
+    );
     headers.insert(
         "Content-Type",
         HeaderValue::from_static("application/json; charset=utf-8"),
@@ -218,6 +238,7 @@ fn insert_browser_like_headers(
         "Accept-Language",
         HeaderValue::from_str(&browser_headers.accept_language)?,
     );
+    insert_optional_header(headers, "Cookie", &browser_headers.cookie)?;
     headers.insert("Sec-Fetch-Dest", HeaderValue::from_static("empty"));
     headers.insert("Sec-Fetch-Mode", HeaderValue::from_static("cors"));
     headers.insert("Sec-Fetch-Site", HeaderValue::from_static("same-origin"));
@@ -283,6 +304,7 @@ mod tests {
         let browser_headers = BrowserRequestHeaders {
             user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36".to_string(),
             accept_language: "en-US,en".to_string(),
+            cookie: Some("MSPAuth=abc; OIDC=def".to_string()),
             sec_ch_ua: Some("\"Chromium\";v=\"149\", \"Not)A;Brand\";v=\"24\"".to_string()),
             sec_ch_ua_mobile: Some("?0".to_string()),
             sec_ch_ua_platform: Some("\"Linux\"".to_string()),
@@ -302,6 +324,8 @@ mod tests {
             "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
         );
         assert_eq!(headers["Accept-Language"], "en-US,en");
+        assert_eq!(headers["Accept"], "application/json, text/plain, */*");
+        assert_eq!(headers["Cookie"], "MSPAuth=abc; OIDC=def");
         assert_eq!(
             headers["Sec-CH-UA"],
             "\"Chromium\";v=\"149\", \"Not)A;Brand\";v=\"24\""
