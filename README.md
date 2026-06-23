@@ -65,6 +65,9 @@ Manual live coverage:
 OUTLOOK_WEB_LIVE_PORT=9222 ./run-tests.sh live-coverage
 ```
 
+The live coverage run merges unit, integration, ignored live API, and
+instrumented CLI smoke profiles before reporting project line coverage.
+
 ## License
 
 MIT

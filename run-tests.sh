@@ -93,12 +93,30 @@ expect_failure_profiled() {
 
 find_coverage_binary() {
     local path
-    path="$(find "$CARGO_TARGET_DIR" -type f -path '*/debug/outlook-web' -perm -111 | head -n 1)"
+    path="$(/usr/bin/find "$CARGO_TARGET_DIR" -type f -path '*/debug/outlook-web' -perm -111 | head -n 1)"
     if [[ -z "$path" ]]; then
         echo "Could not find instrumented outlook-web binary under $CARGO_TARGET_DIR" >&2
         exit 1
     fi
     printf '%s' "$path"
+}
+
+coverage_test_binaries() {
+    /usr/bin/find "$CARGO_TARGET_DIR" -type f -path '*/debug/deps/*' -perm -111
+}
+
+coverage_report() {
+    local report_args=(
+        --ignore-filename-regex='/.cargo/registry|/rustc/|/usr/src/debug/rust'
+        --instr-profile="$coverage_root/merged.profdata"
+        "$BIN"
+    )
+
+    while IFS= read -r test_binary; do
+        report_args+=("-object=$test_binary")
+    done < <(coverage_test_binaries)
+
+    llvm-cov report "${report_args[@]}"
 }
 
 live_coverage() {
@@ -167,10 +185,7 @@ live_coverage() {
         cargo test --test live_api -- --ignored
 
     llvm-profdata merge -sparse "$PROF_DIR"/*.profraw -o "$coverage_root/merged.profdata"
-    llvm-cov report \
-        --ignore-filename-regex='/.cargo/registry|/rustc/|/usr/src/debug/rust' \
-        --instr-profile="$coverage_root/merged.profdata" \
-        "$BIN"
+    coverage_report
 }
 
 case "${1:-}" in
