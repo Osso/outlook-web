@@ -190,6 +190,12 @@ enum MessageShortcutAction {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum MessageMoveAction {
+    Archive,
+    Delete,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MessageReadStateAction {
     MarkRead,
     MarkUnread,
@@ -219,6 +225,13 @@ fn read_state_value(action: MessageReadStateAction) -> bool {
     matches!(action, MessageReadStateAction::MarkRead)
 }
 
+fn destination_folder_for_move(action: MessageMoveAction) -> Option<&'static str> {
+    match action {
+        MessageMoveAction::Archive => Some("archive"),
+        MessageMoveAction::Delete => None,
+    }
+}
+
 fn current_utc_timestamp() -> Result<String> {
     let now = std::time::SystemTime::now();
     let offset = time::OffsetDateTime::from(now);
@@ -229,11 +242,7 @@ fn current_utc_timestamp() -> Result<String> {
         .map_err(|err| anyhow!("Failed to format timestamp: {}", err))
 }
 
-fn build_read_state_action_body(
-    conversation_id: &str,
-    is_read: bool,
-    last_sync_time: &str,
-) -> Value {
+fn build_apply_conversation_action_body(action: Value) -> Value {
     serde_json::json!({
         "__type": "ApplyConversationActionJsonRequest:#Exchange",
         "Header": {
@@ -249,20 +258,55 @@ fn build_read_state_action_body(
         },
         "Body": {
             "__type": "ApplyConversationActionRequest:#Exchange",
-            "ConversationActions": [{
-                "__type": "ConversationAction:#Exchange",
-                "Action": "SetReadState",
-                "ConversationId": {
-                    "__type": "ItemId:#Exchange",
-                    "Id": conversation_id
-                },
-                "IsRead": is_read,
-                "ConversationLastSyncTime": last_sync_time,
-                "SuppressReadReceipts": true
-            }],
+            "ConversationActions": [action],
             "ReturnMovedItemIds": false
         }
     })
+}
+
+fn conversation_action_base(conversation_id: &str, action: &str, last_sync_time: &str) -> Value {
+    serde_json::json!({
+        "__type": "ConversationAction:#Exchange",
+        "Action": action,
+        "ConversationId": {
+            "__type": "ItemId:#Exchange",
+            "Id": conversation_id
+        },
+        "ConversationLastSyncTime": last_sync_time
+    })
+}
+
+fn build_read_state_action_body(
+    conversation_id: &str,
+    is_read: bool,
+    last_sync_time: &str,
+) -> Value {
+    let mut action = conversation_action_base(conversation_id, "SetReadState", last_sync_time);
+    action["IsRead"] = serde_json::json!(is_read);
+    action["SuppressReadReceipts"] = serde_json::json!(true);
+    build_apply_conversation_action_body(action)
+}
+
+fn build_move_action_body(
+    conversation_id: &str,
+    destination_folder: &str,
+    last_sync_time: &str,
+) -> Value {
+    let mut action = conversation_action_base(conversation_id, "Move", last_sync_time);
+    action["DestinationFolderId"] = serde_json::json!({
+        "__type": "TargetFolderId:#Exchange",
+        "BaseFolderId": {
+            "__type": "DistinguishedFolderId:#Exchange",
+            "Id": destination_folder
+        }
+    });
+    build_apply_conversation_action_body(action)
+}
+
+fn build_delete_action_body(conversation_id: &str, last_sync_time: &str) -> Value {
+    let mut action = conversation_action_base(conversation_id, "Delete", last_sync_time);
+    action["DeleteType"] = serde_json::json!("MoveToDeletedItems");
+    build_apply_conversation_action_body(action)
 }
 
 fn parse_apply_conversation_action_response(response_text: &str) -> Result<()> {
@@ -354,6 +398,26 @@ async fn run_read_state_action_via_api(
     parse_apply_conversation_action_response(&response_text)
 }
 
+async fn run_move_action_via_api(port: u16, id: &str, action: MessageMoveAction) -> Result<()> {
+    let (_browser, page) = open_outlook_page(port).await?;
+    let token = crate::rest::extract_outlook_api_token(&page)
+        .await?
+        .ok_or_else(|| anyhow!("Outlook API token not found"))?;
+    let base_url = crate::rest::outlook_api_base_url(&page).await?;
+    let conversation_id = resolve_conversation_id(base_url, &token, id).await?;
+    let timestamp = current_utc_timestamp()?;
+    let body = match destination_folder_for_move(action) {
+        Some(destination_folder) => {
+            build_move_action_body(&conversation_id, destination_folder, &timestamp)
+        }
+        None => build_delete_action_body(&conversation_id, &timestamp),
+    };
+    let response_text =
+        crate::rest::post_owa_urlpostdata(base_url, &token, "ApplyConversationAction", &body)
+            .await?;
+    parse_apply_conversation_action_response(&response_text)
+}
+
 impl Client {
     pub fn new(port: u16) -> Self {
         Self { port }
@@ -426,10 +490,22 @@ impl Client {
     }
 
     pub async fn archive(&self, id: &str) -> Result<()> {
+        match run_move_action_via_api(self.port, id, MessageMoveAction::Archive).await {
+            Ok(()) => return Ok(()),
+            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
+            Err(_) => {}
+        }
+
         run_shortcut_action_on_message(self.port, id, MessageShortcutAction::Archive).await
     }
 
     pub async fn trash(&self, id: &str) -> Result<()> {
+        match run_move_action_via_api(self.port, id, MessageMoveAction::Delete).await {
+            Ok(()) => return Ok(()),
+            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
+            Err(_) => {}
+        }
+
         run_shortcut_action_on_message(self.port, id, MessageShortcutAction::Trash).await
     }
 
@@ -521,9 +597,10 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::{
-        MessageReadStateAction, MessageShortcutAction, build_read_state_action_body,
-        menu_item_for_read_state, normalize_owa_id, parse_first_message_id,
-        require_message_position, shortcut_key_for_action,
+        MessageReadStateAction, MessageShortcutAction, build_delete_action_body,
+        build_move_action_body, build_read_state_action_body, menu_item_for_read_state,
+        normalize_owa_id, parse_first_message_id, require_message_position,
+        shortcut_key_for_action,
     };
 
     #[test]
@@ -590,6 +667,41 @@ mod tests {
         assert_eq!(
             unread_body["Body"]["ConversationActions"][0]["IsRead"],
             false
+        );
+    }
+
+    #[test]
+    fn move_action_body_sets_archive_destination() {
+        let body = build_move_action_body("conversation-1", "archive", "2026-06-23T09:13:19.000Z");
+        let action = &body["Body"]["ConversationActions"][0];
+
+        assert_eq!(action["Action"], "Move");
+        assert_eq!(action["ConversationId"]["Id"], "conversation-1");
+        assert_eq!(
+            action["DestinationFolderId"]["BaseFolderId"]["__type"],
+            "DistinguishedFolderId:#Exchange"
+        );
+        assert_eq!(
+            action["DestinationFolderId"]["BaseFolderId"]["Id"],
+            "archive"
+        );
+        assert_eq!(
+            action["ConversationLastSyncTime"],
+            "2026-06-23T09:13:19.000Z"
+        );
+    }
+
+    #[test]
+    fn delete_action_body_moves_to_deleted_items() {
+        let body = build_delete_action_body("conversation-1", "2026-06-23T09:13:19.000Z");
+        let action = &body["Body"]["ConversationActions"][0];
+
+        assert_eq!(action["Action"], "Delete");
+        assert_eq!(action["ConversationId"]["Id"], "conversation-1");
+        assert_eq!(action["DeleteType"], "MoveToDeletedItems");
+        assert_eq!(
+            action["ConversationLastSyncTime"],
+            "2026-06-23T09:13:19.000Z"
         );
     }
 
