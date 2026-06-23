@@ -618,6 +618,12 @@ impl Client {
     }
 
     pub async fn unspam(&self, id: &str) -> Result<()> {
+        match run_mark_as_junk_via_api(self.port, id, false).await {
+            Ok(()) => return Ok(()),
+            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
+            Err(_) => {}
+        }
+
         use crate::browser::navigate_to_junk;
         use crate::menu::{click_menu_item, open_context_menu};
 

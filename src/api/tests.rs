@@ -125,6 +125,16 @@ fn mark_as_junk_body_sets_item_identity_and_report_flags() {
 }
 
 #[test]
+fn mark_as_not_junk_body_keeps_move_item_enabled() {
+    let body = build_mark_as_junk_body("item-1", "change-1", false);
+    let request = &body["Body"];
+
+    assert_eq!(request["IsJunk"], false);
+    assert_eq!(request["MoveItem"], true);
+    assert_eq!(request["SendCopy"], false);
+}
+
+#[test]
 fn normalize_owa_id_converts_base64url_characters() {
     assert_eq!(normalize_owa_id("AQQk-abc_def=="), "AQQk/abc+def==");
 }
