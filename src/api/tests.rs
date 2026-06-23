@@ -1,7 +1,8 @@
 use super::{
-    MessageReadStateAction, MessageShortcutAction, build_delete_action_body,
-    build_mark_as_junk_body, build_move_action_body, build_read_state_action_body,
-    menu_item_for_read_state, normalize_owa_id, parse_first_message_id, require_message_position,
+    MessageReadStateAction, MessageShortcutAction, OutlookItemIdentity, add_category,
+    build_delete_action_body, build_mark_as_junk_body, build_move_action_body,
+    build_read_state_action_body, build_update_categories_body, menu_item_for_read_state,
+    normalize_owa_id, parse_first_message_id, remove_category, require_message_position,
     shortcut_key_for_action,
 };
 
@@ -132,6 +133,49 @@ fn mark_as_not_junk_body_keeps_move_item_enabled() {
     assert_eq!(request["IsJunk"], false);
     assert_eq!(request["MoveItem"], true);
     assert_eq!(request["SendCopy"], false);
+}
+
+#[test]
+fn update_categories_body_sets_item_categories() {
+    let item = OutlookItemIdentity {
+        id: "item-1".to_string(),
+        change_key: "change-1".to_string(),
+        categories: vec!["Existing".to_string()],
+    };
+    let categories = vec!["Existing".to_string(), "Codex Temp".to_string()];
+    let body = build_update_categories_body(&item, &categories);
+    let change = &body["Body"]["ItemChanges"][0];
+    let update = &change["Updates"][0];
+
+    assert_eq!(body["__type"], "UpdateItemJsonRequest:#Exchange");
+    assert_eq!(body["Body"]["MessageDisposition"], "SaveOnly");
+    assert_eq!(change["ItemId"]["Id"], "item-1");
+    assert_eq!(change["ItemId"]["ChangeKey"], "change-1");
+    assert_eq!(update["__type"], "SetItemField:#Exchange");
+    assert_eq!(update["Path"]["FieldURI"], "Categories");
+    assert_eq!(update["Item"]["Categories"], serde_json::json!(categories));
+}
+
+#[test]
+fn add_category_appends_without_duplicates() {
+    let categories = vec!["Existing".to_string()];
+
+    assert_eq!(
+        add_category(&categories, "Codex Temp"),
+        vec!["Existing".to_string(), "Codex Temp".to_string()]
+    );
+    assert_eq!(add_category(&categories, "Existing"), categories);
+}
+
+#[test]
+fn remove_category_drops_matching_label() {
+    let categories = vec!["Existing".to_string(), "Codex Temp".to_string()];
+
+    assert_eq!(
+        remove_category(&categories, "Codex Temp"),
+        vec!["Existing".to_string()]
+    );
+    assert_eq!(remove_category(&categories, "Missing"), categories);
 }
 
 #[test]

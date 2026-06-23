@@ -5,6 +5,12 @@ use chromiumoxide::browser::Browser;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+mod owa;
+use owa::{
+    add_category, build_delete_action_body, build_mark_as_junk_body, build_move_action_body,
+    build_read_state_action_body, build_update_categories_body, remove_category,
+};
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
@@ -213,6 +219,8 @@ struct OutlookItemIdentity {
     id: String,
     #[serde(rename = "ChangeKey")]
     change_key: String,
+    #[serde(rename = "Categories", default)]
+    categories: Vec<String>,
 }
 
 fn shortcut_key_for_action(action: MessageShortcutAction) -> &'static str {
@@ -248,102 +256,6 @@ fn current_utc_timestamp() -> Result<String> {
     offset
         .format(format)
         .map_err(|err| anyhow!("Failed to format timestamp: {}", err))
-}
-
-fn build_apply_conversation_action_body(action: Value) -> Value {
-    serde_json::json!({
-        "__type": "ApplyConversationActionJsonRequest:#Exchange",
-        "Header": {
-            "__type": "JsonRequestHeaders:#Exchange",
-            "RequestServerVersion": "V2018_01_08",
-            "TimeZoneContext": {
-                "__type": "TimeZoneContext:#Exchange",
-                "TimeZoneDefinition": {
-                    "__type": "TimeZoneDefinitionType:#Exchange",
-                    "Id": "Central Standard Time"
-                }
-            }
-        },
-        "Body": {
-            "__type": "ApplyConversationActionRequest:#Exchange",
-            "ConversationActions": [action],
-            "ReturnMovedItemIds": false
-        }
-    })
-}
-
-fn conversation_action_base(conversation_id: &str, action: &str, last_sync_time: &str) -> Value {
-    serde_json::json!({
-        "__type": "ConversationAction:#Exchange",
-        "Action": action,
-        "ConversationId": {
-            "__type": "ItemId:#Exchange",
-            "Id": conversation_id
-        },
-        "ConversationLastSyncTime": last_sync_time
-    })
-}
-
-fn build_read_state_action_body(
-    conversation_id: &str,
-    is_read: bool,
-    last_sync_time: &str,
-) -> Value {
-    let mut action = conversation_action_base(conversation_id, "SetReadState", last_sync_time);
-    action["IsRead"] = serde_json::json!(is_read);
-    action["SuppressReadReceipts"] = serde_json::json!(true);
-    build_apply_conversation_action_body(action)
-}
-
-fn build_move_action_body(
-    conversation_id: &str,
-    destination_folder: &str,
-    last_sync_time: &str,
-) -> Value {
-    let mut action = conversation_action_base(conversation_id, "Move", last_sync_time);
-    action["DestinationFolderId"] = serde_json::json!({
-        "__type": "TargetFolderId:#Exchange",
-        "BaseFolderId": {
-            "__type": "DistinguishedFolderId:#Exchange",
-            "Id": destination_folder
-        }
-    });
-    build_apply_conversation_action_body(action)
-}
-
-fn build_delete_action_body(conversation_id: &str, last_sync_time: &str) -> Value {
-    let mut action = conversation_action_base(conversation_id, "Delete", last_sync_time);
-    action["DeleteType"] = serde_json::json!("MoveToDeletedItems");
-    build_apply_conversation_action_body(action)
-}
-
-fn build_mark_as_junk_body(item_id: &str, change_key: &str, is_junk: bool) -> Value {
-    serde_json::json!({
-        "__type": "MarkAsJunkJsonRequest:#Exchange",
-        "Header": {
-            "__type": "JsonRequestHeaders:#Exchange",
-            "RequestServerVersion": "V2018_01_08",
-            "TimeZoneContext": {
-                "__type": "TimeZoneContext:#Exchange",
-                "TimeZoneDefinition": {
-                    "__type": "TimeZoneDefinitionType:#Exchange",
-                    "Id": "Central Standard Time"
-                }
-            }
-        },
-        "Body": {
-            "__type": "MarkAsJunkRequest:#Exchange",
-            "ItemIds": [{
-                "__type": "ItemId:#Exchange",
-                "Id": item_id,
-                "ChangeKey": change_key
-            }],
-            "IsJunk": is_junk,
-            "MoveItem": true,
-            "SendCopy": false,
-            "JunkMessageHeader": "Outlook junk mail report"
-        }
-    })
 }
 
 fn parse_apply_conversation_action_response(response_text: &str) -> Result<()> {
@@ -401,7 +313,7 @@ async fn resolve_item_identity(
 
     let url = crate::rest::add_select_query(
         crate::rest::outlook_message_url(base_url, id)?,
-        "Id,ChangeKey",
+        "Id,ChangeKey,Categories",
     );
     let response_text = crate::rest::get_outlook_api_text(url, token).await?;
     let mut response: OutlookItemIdentity =
@@ -502,6 +414,36 @@ async fn run_mark_as_junk_via_api(port: u16, id: &str, is_junk: bool) -> Result<
     parse_apply_conversation_action_response(&response_text)
 }
 
+async fn run_update_categories_via_api(port: u16, id: &str, categories: &[String]) -> Result<()> {
+    let (_browser, page) = open_outlook_page(port).await?;
+    let token = crate::rest::extract_outlook_api_token(&page)
+        .await?
+        .ok_or_else(|| anyhow!("Outlook API token not found"))?;
+    let browser_headers = crate::rest::extract_browser_request_headers(&page).await?;
+    let base_url = crate::rest::outlook_api_base_url(&page).await?;
+    let item = resolve_item_identity(base_url, &token, id).await?;
+    let body = build_update_categories_body(&item, categories);
+    let response_text =
+        crate::rest::post_owa_urlpostdata(base_url, &token, &browser_headers, "UpdateItem", &body)
+            .await?;
+    parse_apply_conversation_action_response(&response_text)
+}
+
+async fn run_label_change_via_api(port: u16, id: &str, label: &str, add: bool) -> Result<()> {
+    let (_browser, page) = open_outlook_page(port).await?;
+    let token = crate::rest::extract_outlook_api_token(&page)
+        .await?
+        .ok_or_else(|| anyhow!("Outlook API token not found"))?;
+    let base_url = crate::rest::outlook_api_base_url(&page).await?;
+    let item = resolve_item_identity(base_url, &token, id).await?;
+    let categories = if add {
+        add_category(&item.categories, label)
+    } else {
+        remove_category(&item.categories, label)
+    };
+    run_update_categories_via_api(port, id, &categories).await
+}
+
 impl Client {
     pub fn new(port: u16) -> Self {
         Self { port }
@@ -520,13 +462,26 @@ impl Client {
     }
 
     pub async fn add_label(&self, id: &str, label: &str) -> Result<()> {
+        match run_label_change_via_api(self.port, id, label, true).await {
+            Ok(()) => return Ok(()),
+            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
+            Err(_) => {}
+        }
+
         let (_browser, page) = open_outlook_page(self.port).await?;
         apply_label_to_visible_message(&page, id, label).await
     }
 
     pub async fn remove_label(&self, id: &str, label: &str) -> Result<()> {
-        // Remove label is the same as add label - clicking toggles the category
-        self.add_label(id, label).await
+        match run_label_change_via_api(self.port, id, label, false).await {
+            Ok(()) => return Ok(()),
+            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
+            Err(_) => {}
+        }
+
+        // Browser fallback toggles the category by clicking it.
+        let (_browser, page) = open_outlook_page(self.port).await?;
+        apply_label_to_visible_message(&page, id, label).await
     }
 
     pub async fn get_unsubscribe_url(&self, id: &str) -> Result<Option<String>> {
