@@ -1,12 +1,19 @@
 use crate::browser::{connect_or_start_browser, find_outlook_page};
-use anyhow::{Result, anyhow};
+use anyhow::{Context, Result, anyhow};
 use chromiumoxide::Page;
 use chromiumoxide::browser::Browser;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Message {
     pub id: String,
+    #[serde(
+        rename = "conversationId",
+        default,
+        skip_serializing_if = "Option::is_none"
+    )]
+    pub conversation_id: Option<String>,
     pub subject: Option<String>,
     pub from: Option<String>,
     pub body: Option<String>,
@@ -188,6 +195,12 @@ enum MessageReadStateAction {
     MarkUnread,
 }
 
+#[derive(Debug, Deserialize)]
+struct OutlookConversationId {
+    #[serde(rename = "ConversationId")]
+    conversation_id: String,
+}
+
 fn shortcut_key_for_action(action: MessageShortcutAction) -> &'static str {
     match action {
         MessageShortcutAction::Archive => "e",
@@ -200,6 +213,100 @@ fn menu_item_for_read_state(action: MessageReadStateAction) -> &'static str {
         MessageReadStateAction::MarkRead => "mark as read",
         MessageReadStateAction::MarkUnread => "mark as unread",
     }
+}
+
+fn read_state_value(action: MessageReadStateAction) -> bool {
+    matches!(action, MessageReadStateAction::MarkRead)
+}
+
+fn current_utc_timestamp() -> Result<String> {
+    let now = std::time::SystemTime::now();
+    let offset = time::OffsetDateTime::from(now);
+    let format =
+        time::macros::format_description!("[year]-[month]-[day]T[hour]:[minute]:[second].000Z");
+    offset
+        .format(format)
+        .map_err(|err| anyhow!("Failed to format timestamp: {}", err))
+}
+
+fn build_read_state_action_body(
+    conversation_id: &str,
+    is_read: bool,
+    last_sync_time: &str,
+) -> Value {
+    serde_json::json!({
+        "__type": "ApplyConversationActionJsonRequest:#Exchange",
+        "Header": {
+            "__type": "JsonRequestHeaders:#Exchange",
+            "RequestServerVersion": "V2018_01_08",
+            "TimeZoneContext": {
+                "__type": "TimeZoneContext:#Exchange",
+                "TimeZoneDefinition": {
+                    "__type": "TimeZoneDefinitionType:#Exchange",
+                    "Id": "Central Standard Time"
+                }
+            }
+        },
+        "Body": {
+            "__type": "ApplyConversationActionRequest:#Exchange",
+            "ConversationActions": [{
+                "__type": "ConversationAction:#Exchange",
+                "Action": "SetReadState",
+                "ConversationId": {
+                    "__type": "ItemId:#Exchange",
+                    "Id": conversation_id
+                },
+                "IsRead": is_read,
+                "ConversationLastSyncTime": last_sync_time,
+                "SuppressReadReceipts": true
+            }],
+            "ReturnMovedItemIds": false
+        }
+    })
+}
+
+fn parse_apply_conversation_action_response(response_text: &str) -> Result<()> {
+    let response: Value = serde_json::from_str(response_text)
+        .context("Failed to parse ApplyConversationAction response")?;
+    let response_message = &response["Body"]["ResponseMessages"]["Items"][0];
+    let response_code = response_message["ResponseCode"]
+        .as_str()
+        .unwrap_or("Unknown");
+    if response_code == "NoError" {
+        return Ok(());
+    }
+
+    let response_class = response_message["ResponseClass"]
+        .as_str()
+        .unwrap_or("Unknown");
+    anyhow::bail!(
+        "ApplyConversationAction failed: {} ({})",
+        response_code,
+        response_class
+    );
+}
+
+fn id_looks_like_conversation_id(id: &str) -> bool {
+    id.starts_with("AQQk")
+}
+
+fn normalize_owa_id(id: &str) -> String {
+    id.replace('-', "/").replace('_', "+")
+}
+
+async fn resolve_conversation_id(base_url: &str, token: &str, id: &str) -> Result<String> {
+    if id_looks_like_conversation_id(id) {
+        return Ok(normalize_owa_id(id));
+    }
+
+    let url = crate::rest::add_select_query(
+        crate::rest::outlook_message_url(base_url, id)?,
+        "ConversationId",
+    );
+    let response_text = crate::rest::get_outlook_api_text(url, token).await?;
+    let response: OutlookConversationId =
+        serde_json::from_str(&response_text).context("Failed to parse Outlook conversation id")?;
+    Ok(normalize_owa_id(&response.conversation_id))
 }
 
 async fn run_shortcut_action_on_message(
@@ -226,6 +333,25 @@ async fn run_read_state_action_on_message(
     let selector = crate::browser::message_selector(id);
     open_context_menu(&page, &selector).await?;
     click_menu_item(&page, menu_item_for_read_state(action), None).await
+}
+
+async fn run_read_state_action_via_api(
+    port: u16,
+    id: &str,
+    action: MessageReadStateAction,
+) -> Result<()> {
+    let (_browser, page) = open_outlook_page(port).await?;
+    let token = crate::rest::extract_outlook_api_token(&page)
+        .await?
+        .ok_or_else(|| anyhow!("Outlook API token not found"))?;
+    let base_url = crate::rest::outlook_api_base_url(&page).await?;
+    let conversation_id = resolve_conversation_id(base_url, &token, id).await?;
+    let timestamp = current_utc_timestamp()?;
+    let body = build_read_state_action_body(&conversation_id, read_state_value(action), &timestamp);
+    let response_text =
+        crate::rest::post_owa_urlpostdata(base_url, &token, "ApplyConversationAction", &body)
+            .await?;
+    parse_apply_conversation_action_response(&response_text)
 }
 
 impl Client {
@@ -347,10 +473,23 @@ impl Client {
     }
 
     pub async fn mark_read(&self, id: &str) -> Result<()> {
+        match run_read_state_action_via_api(self.port, id, MessageReadStateAction::MarkRead).await {
+            Ok(()) => return Ok(()),
+            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
+            Err(_) => {}
+        }
+
         run_read_state_action_on_message(self.port, id, MessageReadStateAction::MarkRead).await
     }
 
     pub async fn mark_unread(&self, id: &str) -> Result<()> {
+        match run_read_state_action_via_api(self.port, id, MessageReadStateAction::MarkUnread).await
+        {
+            Ok(()) => return Ok(()),
+            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
+            Err(_) => {}
+        }
+
         run_read_state_action_on_message(self.port, id, MessageReadStateAction::MarkUnread).await
     }
 
@@ -382,8 +521,9 @@ impl Client {
 #[cfg(test)]
 mod tests {
     use super::{
-        MessageReadStateAction, MessageShortcutAction, menu_item_for_read_state,
-        parse_first_message_id, require_message_position, shortcut_key_for_action,
+        MessageReadStateAction, MessageShortcutAction, build_read_state_action_body,
+        menu_item_for_read_state, normalize_owa_id, parse_first_message_id,
+        require_message_position, shortcut_key_for_action,
     };
 
     #[test]
@@ -429,5 +569,32 @@ mod tests {
             menu_item_for_read_state(MessageReadStateAction::MarkUnread),
             "mark as unread"
         );
+    }
+
+    #[test]
+    fn read_state_action_body_sets_conversation_id_and_state() {
+        let read_body =
+            build_read_state_action_body("conversation-1", true, "2026-06-23T09:13:19.000Z");
+        let unread_body =
+            build_read_state_action_body("conversation-1", false, "2026-06-23T09:13:19.000Z");
+
+        assert_eq!(
+            read_body["Body"]["ConversationActions"][0]["Action"],
+            "SetReadState"
+        );
+        assert_eq!(
+            read_body["Body"]["ConversationActions"][0]["ConversationId"]["Id"],
+            "conversation-1"
+        );
+        assert_eq!(read_body["Body"]["ConversationActions"][0]["IsRead"], true);
+        assert_eq!(
+            unread_body["Body"]["ConversationActions"][0]["IsRead"],
+            false
+        );
+    }
+
+    #[test]
+    fn normalize_owa_id_converts_base64url_characters() {
+        assert_eq!(normalize_owa_id("AQQk-abc_def=="), "AQQk/abc+def==");
     }
 }

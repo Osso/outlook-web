@@ -178,6 +178,8 @@ struct OutlookMessageList {
 struct OutlookMessage {
     #[serde(rename = "Id")]
     id: String,
+    #[serde(rename = "ConversationId")]
+    conversation_id: Option<String>,
     #[serde(rename = "Subject")]
     subject: Option<String>,
     #[serde(rename = "From")]
@@ -220,6 +222,7 @@ fn outlook_sender_name(recipient: Option<OutlookRecipient>) -> Option<String> {
 fn outlook_message_to_message(message: OutlookMessage) -> Message {
     Message {
         id: message.id,
+        conversation_id: message.conversation_id,
         subject: message.subject,
         from: outlook_sender_name(message.from),
         body: message.body.and_then(|body| body.content),
