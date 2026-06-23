@@ -1,6 +1,7 @@
 use anyhow::{Context, Result};
 use chromiumoxide::Page;
 use reqwest::{Response, Url};
+use serde::Deserialize;
 use serde_json::Value;
 
 pub const OUTLOOK_API_SELECT_LIST: &str =
@@ -24,6 +25,34 @@ const EXTRACT_OUTLOOK_API_TOKEN_JS: &str = r#"
         return "";
     })()
 "#;
+const EXTRACT_BROWSER_REQUEST_HEADERS_JS: &str = r#"
+    (() => {
+        const uaData = navigator.userAgentData || null;
+        const brands = uaData?.brands || [];
+        const secChUa = brands
+            .map((brand) => `"${brand.brand}";v="${brand.version}"`)
+            .join(", ");
+        return {
+            userAgent: navigator.userAgent || "Mozilla/5.0",
+            acceptLanguage: (navigator.languages && navigator.languages.length)
+                ? navigator.languages.join(",")
+                : (navigator.language || "en-US"),
+            secChUa: secChUa || null,
+            secChUaMobile: uaData ? (uaData.mobile ? "?1" : "?0") : null,
+            secChUaPlatform: uaData?.platform ? `"${uaData.platform}"` : null
+        };
+    })()
+"#;
+
+#[derive(Debug, Clone, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BrowserRequestHeaders {
+    pub user_agent: String,
+    pub accept_language: String,
+    pub sec_ch_ua: Option<String>,
+    pub sec_ch_ua_mobile: Option<String>,
+    pub sec_ch_ua_platform: Option<String>,
+}
 
 pub fn non_empty_string(value: Option<String>) -> Option<String> {
     value.and_then(|text| {
@@ -37,6 +66,13 @@ pub async fn extract_outlook_api_token(page: &Page) -> Result<Option<String>> {
     let result = page.evaluate(EXTRACT_OUTLOOK_API_TOKEN_JS).await?;
     let token = result.into_value::<String>().unwrap_or_default();
     Ok(non_empty_string(Some(token)))
+}
+
+pub async fn extract_browser_request_headers(page: &Page) -> Result<BrowserRequestHeaders> {
+    let result = page.evaluate(EXTRACT_BROWSER_REQUEST_HEADERS_JS).await?;
+    result
+        .into_value::<BrowserRequestHeaders>()
+        .context("Failed to read browser request headers")
 }
 
 pub async fn outlook_api_base_url(page: &Page) -> Result<&'static str> {
@@ -84,6 +120,7 @@ pub async fn get_outlook_api_text(url: Url, token: &str) -> Result<String> {
 pub async fn post_owa_urlpostdata(
     base_url: &str,
     token: &str,
+    browser_headers: &BrowserRequestHeaders,
     action: &str,
     body: &Value,
 ) -> Result<String> {
@@ -91,7 +128,13 @@ pub async fn post_owa_urlpostdata(
     let encoded_body = encode_owa_body(body)?;
     let response = build_owa_action_client()?
         .post(url)
-        .headers(owa_action_headers(base_url, token, action, encoded_body)?)
+        .headers(owa_action_headers(
+            base_url,
+            token,
+            browser_headers,
+            action,
+            encoded_body,
+        )?)
         .body(Vec::new())
         .send()
         .await
@@ -123,6 +166,7 @@ fn build_owa_action_client() -> Result<reqwest::Client> {
 fn owa_action_headers(
     base_url: &str,
     token: &str,
+    browser_headers: &BrowserRequestHeaders,
     action: &str,
     encoded_body: String,
 ) -> Result<reqwest::header::HeaderMap> {
@@ -145,7 +189,7 @@ fn owa_action_headers(
         "Referer",
         HeaderValue::from_str(&format!("{}/mail/", base_url))?,
     );
-    headers.insert("User-Agent", HeaderValue::from_static("Mozilla/5.0"));
+    insert_browser_like_headers(&mut headers, browser_headers)?;
     headers.insert(
         "Prefer",
         HeaderValue::from_static(
@@ -158,6 +202,49 @@ fn owa_action_headers(
         HeaderValue::from_str(&encoded_body)?,
     );
     Ok(headers)
+}
+
+fn insert_browser_like_headers(
+    headers: &mut reqwest::header::HeaderMap,
+    browser_headers: &BrowserRequestHeaders,
+) -> Result<()> {
+    use reqwest::header::HeaderValue;
+
+    headers.insert(
+        "User-Agent",
+        HeaderValue::from_str(&browser_headers.user_agent)?,
+    );
+    headers.insert(
+        "Accept-Language",
+        HeaderValue::from_str(&browser_headers.accept_language)?,
+    );
+    headers.insert("Sec-Fetch-Dest", HeaderValue::from_static("empty"));
+    headers.insert("Sec-Fetch-Mode", HeaderValue::from_static("cors"));
+    headers.insert("Sec-Fetch-Site", HeaderValue::from_static("same-origin"));
+    insert_optional_header(headers, "Sec-CH-UA", &browser_headers.sec_ch_ua)?;
+    insert_optional_header(
+        headers,
+        "Sec-CH-UA-Mobile",
+        &browser_headers.sec_ch_ua_mobile,
+    )?;
+    insert_optional_header(
+        headers,
+        "Sec-CH-UA-Platform",
+        &browser_headers.sec_ch_ua_platform,
+    )
+}
+
+fn insert_optional_header(
+    headers: &mut reqwest::header::HeaderMap,
+    name: &'static str,
+    value: &Option<String>,
+) -> Result<()> {
+    use reqwest::header::HeaderValue;
+
+    if let Some(value) = value {
+        headers.insert(name, HeaderValue::from_str(value)?);
+    }
+    Ok(())
 }
 
 async fn read_owa_action_response(response: Response) -> Result<String> {
@@ -185,4 +272,48 @@ async fn send_outlook_api_request(
         .context("Outlook API request failed")?
         .error_for_status()
         .context("Outlook API returned an error")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{BrowserRequestHeaders, owa_action_headers};
+
+    #[test]
+    fn owa_action_headers_use_browser_values() {
+        let browser_headers = BrowserRequestHeaders {
+            user_agent: "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36".to_string(),
+            accept_language: "en-US,en".to_string(),
+            sec_ch_ua: Some("\"Chromium\";v=\"149\", \"Not)A;Brand\";v=\"24\"".to_string()),
+            sec_ch_ua_mobile: Some("?0".to_string()),
+            sec_ch_ua_platform: Some("\"Linux\"".to_string()),
+        };
+
+        let headers = owa_action_headers(
+            "https://outlook.live.com",
+            "token",
+            &browser_headers,
+            "ApplyConversationAction",
+            "%7B%7D".to_string(),
+        )
+        .unwrap();
+
+        assert_eq!(
+            headers["User-Agent"],
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/149.0.0.0 Safari/537.36"
+        );
+        assert_eq!(headers["Accept-Language"], "en-US,en");
+        assert_eq!(
+            headers["Sec-CH-UA"],
+            "\"Chromium\";v=\"149\", \"Not)A;Brand\";v=\"24\""
+        );
+        assert_eq!(headers["Sec-CH-UA-Mobile"], "?0");
+        assert_eq!(headers["Sec-CH-UA-Platform"], "\"Linux\"");
+        assert_eq!(headers["Sec-Fetch-Dest"], "empty");
+        assert_eq!(headers["Sec-Fetch-Mode"], "cors");
+        assert_eq!(headers["Sec-Fetch-Site"], "same-origin");
+        assert_eq!(headers["Origin"], "https://outlook.live.com");
+        assert_eq!(headers["Referer"], "https://outlook.live.com/mail/");
+        assert_eq!(headers["Content-Length"], "0");
+        assert_eq!(headers["X-OWA-ActionSource"], "ApplyConversationAction");
+    }
 }

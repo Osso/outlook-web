@@ -388,13 +388,19 @@ async fn run_read_state_action_via_api(
     let token = crate::rest::extract_outlook_api_token(&page)
         .await?
         .ok_or_else(|| anyhow!("Outlook API token not found"))?;
+    let browser_headers = crate::rest::extract_browser_request_headers(&page).await?;
     let base_url = crate::rest::outlook_api_base_url(&page).await?;
     let conversation_id = resolve_conversation_id(base_url, &token, id).await?;
     let timestamp = current_utc_timestamp()?;
     let body = build_read_state_action_body(&conversation_id, read_state_value(action), &timestamp);
-    let response_text =
-        crate::rest::post_owa_urlpostdata(base_url, &token, "ApplyConversationAction", &body)
-            .await?;
+    let response_text = crate::rest::post_owa_urlpostdata(
+        base_url,
+        &token,
+        &browser_headers,
+        "ApplyConversationAction",
+        &body,
+    )
+    .await?;
     parse_apply_conversation_action_response(&response_text)
 }
 
@@ -403,6 +409,7 @@ async fn run_move_action_via_api(port: u16, id: &str, action: MessageMoveAction)
     let token = crate::rest::extract_outlook_api_token(&page)
         .await?
         .ok_or_else(|| anyhow!("Outlook API token not found"))?;
+    let browser_headers = crate::rest::extract_browser_request_headers(&page).await?;
     let base_url = crate::rest::outlook_api_base_url(&page).await?;
     let conversation_id = resolve_conversation_id(base_url, &token, id).await?;
     let timestamp = current_utc_timestamp()?;
@@ -412,9 +419,14 @@ async fn run_move_action_via_api(port: u16, id: &str, action: MessageMoveAction)
         }
         None => build_delete_action_body(&conversation_id, &timestamp),
     };
-    let response_text =
-        crate::rest::post_owa_urlpostdata(base_url, &token, "ApplyConversationAction", &body)
-            .await?;
+    let response_text = crate::rest::post_owa_urlpostdata(
+        base_url,
+        &token,
+        &browser_headers,
+        "ApplyConversationAction",
+        &body,
+    )
+    .await?;
     parse_apply_conversation_action_response(&response_text)
 }
 
