@@ -38,10 +38,16 @@ outlook-web test              # Test browser connection
 These tests are ignored by default because they require a logged-in Outlook tab
 and call the live Outlook service.
 
+Unit tests:
+
+```bash
+./run-tests.sh unit
+```
+
 Read-only contract smoke:
 
 ```bash
-OUTLOOK_WEB_LIVE_PORT=9222 cargo test --test live_api -- --ignored live_read_only_api_contracts
+OUTLOOK_WEB_LIVE_PORT=9222 ./run-tests.sh live-read-only
 ```
 
 Reversible mutation smoke for a disposable inbox message:
@@ -50,7 +56,13 @@ Reversible mutation smoke for a disposable inbox message:
 OUTLOOK_WEB_LIVE_PORT=9222 \
 OUTLOOK_WEB_LIVE_RUN_MUTATIONS=1 \
 OUTLOOK_WEB_LIVE_MESSAGE_ID='<message-id>' \
-cargo test --test live_api -- --ignored live_reversible_message_actions
+./run-tests.sh live-mutations
+```
+
+Manual live coverage:
+
+```bash
+OUTLOOK_WEB_LIVE_PORT=9222 ./run-tests.sh live-coverage
 ```
 
 ## License
