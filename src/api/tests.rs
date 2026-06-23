@@ -1,9 +1,9 @@
 use super::{
-    MessageReadStateAction, MessageShortcutAction, OutlookItemIdentity, add_category,
-    build_delete_action_body, build_get_user_configuration_body, build_mark_as_junk_body,
-    build_move_action_body, build_read_state_action_body, build_update_categories_body,
-    menu_item_for_read_state, normalize_owa_id, parse_category_list_response,
-    parse_unsubscribe_response, remove_category, require_message_position, shortcut_key_for_action,
+    MessageReadStateAction, OutlookItemIdentity, add_category, build_delete_action_body,
+    build_get_user_configuration_body, build_mark_as_junk_body, build_move_action_body,
+    build_read_state_action_body, build_update_categories_body, normalize_owa_id,
+    parse_category_list_response, parse_unsubscribe_response, remove_category,
+    require_message_position,
 };
 
 #[test]
@@ -16,27 +16,6 @@ fn require_message_position_returns_coordinates() {
 fn require_message_position_fails_when_missing() {
     let err = require_message_position(None, "msg-1").unwrap_err();
     assert_eq!(err.to_string(), "Message not found: msg-1");
-}
-
-#[test]
-fn shortcut_key_for_action_maps_archive_and_trash() {
-    assert_eq!(shortcut_key_for_action(MessageShortcutAction::Archive), "e");
-    assert_eq!(
-        shortcut_key_for_action(MessageShortcutAction::Trash),
-        "Delete"
-    );
-}
-
-#[test]
-fn menu_item_for_read_state_maps_read_and_unread() {
-    assert_eq!(
-        menu_item_for_read_state(MessageReadStateAction::MarkRead),
-        "mark as read"
-    );
-    assert_eq!(
-        menu_item_for_read_state(MessageReadStateAction::MarkUnread),
-        "mark as unread"
-    );
 }
 
 #[test]

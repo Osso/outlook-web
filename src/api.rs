@@ -137,12 +137,6 @@ async fn open_outlook_page(port: u16) -> Result<(Browser, Page)> {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum MessageShortcutAction {
-    Archive,
-    Trash,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MessageMoveAction {
     Archive,
     Delete,
@@ -190,20 +184,6 @@ struct OutlookInternetMessageHeader {
 struct OutlookUnsubscribeBody {
     #[serde(rename = "Content")]
     content: Option<String>,
-}
-
-fn shortcut_key_for_action(action: MessageShortcutAction) -> &'static str {
-    match action {
-        MessageShortcutAction::Archive => "e",
-        MessageShortcutAction::Trash => "Delete",
-    }
-}
-
-fn menu_item_for_read_state(action: MessageReadStateAction) -> &'static str {
-    match action {
-        MessageReadStateAction::MarkRead => "mark as read",
-        MessageReadStateAction::MarkUnread => "mark as unread",
-    }
 }
 
 fn read_state_value(action: MessageReadStateAction) -> bool {
@@ -426,32 +406,6 @@ async fn resolve_item_identity(
     Ok(response)
 }
 
-async fn run_shortcut_action_on_message(
-    port: u16,
-    id: &str,
-    action: MessageShortcutAction,
-) -> Result<()> {
-    use crate::browser::{click_element, press_key};
-
-    let (_browser, page) = open_outlook_page(port).await?;
-    let selector = crate::browser::message_selector(id);
-    click_element(&page, &selector, None).await?;
-    press_key(&page, shortcut_key_for_action(action), None, None).await
-}
-
-async fn run_read_state_action_on_message(
-    port: u16,
-    id: &str,
-    action: MessageReadStateAction,
-) -> Result<()> {
-    use crate::menu::{click_menu_item, open_context_menu};
-
-    let (_browser, page) = open_outlook_page(port).await?;
-    let selector = crate::browser::message_selector(id);
-    open_context_menu(&page, &selector).await?;
-    click_menu_item(&page, menu_item_for_read_state(action), None).await
-}
-
 async fn run_read_state_action_via_api(
     port: u16,
     id: &str,
@@ -630,23 +584,11 @@ impl Client {
     }
 
     pub async fn archive(&self, id: &str) -> Result<()> {
-        match run_move_action_via_api(self.port, id, MessageMoveAction::Archive).await {
-            Ok(()) => return Ok(()),
-            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
-            Err(_) => {}
-        }
-
-        run_shortcut_action_on_message(self.port, id, MessageShortcutAction::Archive).await
+        run_move_action_via_api(self.port, id, MessageMoveAction::Archive).await
     }
 
     pub async fn trash(&self, id: &str) -> Result<()> {
-        match run_move_action_via_api(self.port, id, MessageMoveAction::Delete).await {
-            Ok(()) => return Ok(()),
-            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
-            Err(_) => {}
-        }
-
-        run_shortcut_action_on_message(self.port, id, MessageShortcutAction::Trash).await
+        run_move_action_via_api(self.port, id, MessageMoveAction::Delete).await
     }
 
     pub async fn mark_spam(&self, id: &str) -> Result<()> {
@@ -701,24 +643,11 @@ impl Client {
     }
 
     pub async fn mark_read(&self, id: &str) -> Result<()> {
-        match run_read_state_action_via_api(self.port, id, MessageReadStateAction::MarkRead).await {
-            Ok(()) => return Ok(()),
-            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
-            Err(_) => {}
-        }
-
-        run_read_state_action_on_message(self.port, id, MessageReadStateAction::MarkRead).await
+        run_read_state_action_via_api(self.port, id, MessageReadStateAction::MarkRead).await
     }
 
     pub async fn mark_unread(&self, id: &str) -> Result<()> {
-        match run_read_state_action_via_api(self.port, id, MessageReadStateAction::MarkUnread).await
-        {
-            Ok(()) => return Ok(()),
-            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
-            Err(_) => {}
-        }
-
-        run_read_state_action_on_message(self.port, id, MessageReadStateAction::MarkUnread).await
+        run_read_state_action_via_api(self.port, id, MessageReadStateAction::MarkUnread).await
     }
 
     pub async fn clear_labels(&self, id: &str) -> Result<()> {
