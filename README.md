@@ -4,7 +4,8 @@
 [![GitHub release](https://img.shields.io/github/v/release/Osso/outlook-web)](https://github.com/Osso/outlook-web/releases)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](LICENSE)
 
-CLI for Outlook Web via Chrome DevTools Protocol (browser automation).
+CLI for Outlook Web using the logged-in Outlook Web browser session as the
+token, cookie, and browser-header source for Outlook REST/OWA API calls.
 
 ## Installation
 
@@ -30,6 +31,26 @@ outlook-web spam <id>         # Mark as spam
 outlook-web label <id> <cat>  # Add category
 outlook-web delete <id>       # Delete message
 outlook-web test              # Test browser connection
+```
+
+## Live API Drift Tests
+
+These tests are ignored by default because they require a logged-in Outlook tab
+and call the live Outlook service.
+
+Read-only contract smoke:
+
+```bash
+OUTLOOK_WEB_LIVE_PORT=9222 cargo test --test live_api -- --ignored live_read_only_api_contracts
+```
+
+Reversible mutation smoke for a disposable inbox message:
+
+```bash
+OUTLOOK_WEB_LIVE_PORT=9222 \
+OUTLOOK_WEB_LIVE_RUN_MUTATIONS=1 \
+OUTLOOK_WEB_LIVE_MESSAGE_ID='<message-id>' \
+cargo test --test live_api -- --ignored live_reversible_message_actions
 ```
 
 ## License

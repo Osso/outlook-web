@@ -106,7 +106,7 @@ pub fn outlook_api_auth_header(token: &str) -> String {
 }
 
 pub fn outlook_message_url(base_url: &str, id: &str) -> Result<Url> {
-    let mut url = Url::parse(base_url)?.join("/api/v2.0/me/messages/")?;
+    let mut url = Url::parse(base_url)?.join("/api/v2.0/me/messages")?;
     url.path_segments_mut()
         .map_err(|_| anyhow::anyhow!("Outlook API base URL cannot be a base"))?
         .push(id);
@@ -122,7 +122,7 @@ pub fn outlook_messages_url(base_url: &str, max: u32) -> Result<Url> {
 }
 
 pub fn outlook_folder_messages_url(base_url: &str, folder_id: &str, max: u32) -> Result<Url> {
-    let mut url = Url::parse(base_url)?.join("/api/v2.0/me/mailfolders/")?;
+    let mut url = Url::parse(base_url)?.join("/api/v2.0/me/mailfolders")?;
     url.path_segments_mut()
         .map_err(|_| anyhow::anyhow!("Outlook API base URL cannot be a base"))?
         .push(folder_id)
@@ -309,7 +309,110 @@ async fn send_outlook_api_request(
 
 #[cfg(test)]
 mod tests {
-    use super::{BrowserRequestHeaders, owa_action_headers};
+    use super::{
+        BrowserRequestHeaders, add_select_query, encode_owa_body, non_empty_string,
+        outlook_api_auth_header, outlook_folder_messages_url, outlook_message_url,
+        outlook_messages_url, owa_action_headers, owa_service_url,
+    };
+    use serde_json::json;
+
+    #[test]
+    fn non_empty_string_trims_before_accepting_value() {
+        assert_eq!(
+            non_empty_string(Some("value".to_string())),
+            Some("value".to_string())
+        );
+        assert_eq!(non_empty_string(Some("   ".to_string())), None);
+        assert_eq!(non_empty_string(None), None);
+    }
+
+    #[test]
+    fn outlook_api_urls_use_expected_paths_and_query() {
+        let message = outlook_message_url("https://outlook.live.com", "message-id").unwrap();
+        assert_eq!(
+            message.as_str(),
+            "https://outlook.live.com/api/v2.0/me/messages/message-id"
+        );
+
+        let messages = outlook_messages_url("https://outlook.live.com", 7).unwrap();
+        assert_eq!(messages.path(), "/api/v2.0/me/messages");
+        assert_eq!(
+            messages
+                .query_pairs()
+                .find(|(key, _)| key == "$top")
+                .unwrap()
+                .1,
+            "7"
+        );
+        let select = messages
+            .query_pairs()
+            .find(|(key, _)| key == "$select")
+            .unwrap()
+            .1;
+        assert!(select.starts_with("Id,ConversationId"));
+
+        let folder =
+            outlook_folder_messages_url("https://outlook.live.com", "junkemail", 3).unwrap();
+        assert_eq!(folder.path(), "/api/v2.0/me/mailfolders/junkemail/messages");
+        assert_eq!(
+            folder
+                .query_pairs()
+                .find(|(key, _)| key == "$top")
+                .unwrap()
+                .1,
+            "3"
+        );
+    }
+
+    #[test]
+    fn add_select_query_appends_requested_fields() {
+        let url = outlook_message_url("https://outlook.live.com", "message-id").unwrap();
+        let selected = add_select_query(url, "Id,Body");
+
+        assert_eq!(
+            selected
+                .query_pairs()
+                .find(|(key, _)| key == "$select")
+                .unwrap()
+                .1,
+            "Id,Body"
+        );
+    }
+
+    #[test]
+    fn owa_service_url_sets_action_parameters() {
+        let url = owa_service_url("https://outlook.live.com", "MarkAsJunk").unwrap();
+
+        assert_eq!(url.path(), "/owa/service.svc");
+        assert_eq!(
+            url.query_pairs()
+                .find(|(key, _)| key == "action")
+                .unwrap()
+                .1,
+            "MarkAsJunk"
+        );
+        assert_eq!(
+            url.query_pairs().find(|(key, _)| key == "app").unwrap().1,
+            "Mail"
+        );
+    }
+
+    #[test]
+    fn encode_owa_body_url_encodes_json_payload() {
+        let encoded = encode_owa_body(&json!({"Body": {"Value": true}})).unwrap();
+
+        assert!(encoded.contains("%22Body%22"));
+        assert!(encoded.contains("%22Value%22"));
+        assert!(encoded.contains("true"));
+    }
+
+    #[test]
+    fn outlook_api_auth_header_uses_msauth_scheme() {
+        assert_eq!(
+            outlook_api_auth_header("token"),
+            "MSAuth1.0 usertoken=\"token\", type=\"MSACT\""
+        );
+    }
 
     #[test]
     fn owa_action_headers_use_browser_values() {
@@ -351,5 +454,30 @@ mod tests {
         assert_eq!(headers["Referer"], "https://outlook.live.com/mail/");
         assert_eq!(headers["Content-Length"], "0");
         assert_eq!(headers["X-OWA-ActionSource"], "ApplyConversationAction");
+    }
+
+    #[test]
+    fn owa_action_headers_omit_absent_optional_browser_headers() {
+        let browser_headers = BrowserRequestHeaders {
+            user_agent: "Mozilla/5.0".to_string(),
+            accept_language: "en-US".to_string(),
+            cookie: None,
+            sec_ch_ua: None,
+            sec_ch_ua_mobile: None,
+            sec_ch_ua_platform: None,
+        };
+
+        let headers = owa_action_headers(
+            "https://outlook.live.com",
+            "token",
+            &browser_headers,
+            "GetUserConfiguration",
+            "%7B%7D".to_string(),
+        )
+        .unwrap();
+
+        assert!(!headers.contains_key("Cookie"));
+        assert!(!headers.contains_key("Sec-CH-UA"));
+        assert_eq!(headers["Action"], "GetUserConfiguration");
     }
 }

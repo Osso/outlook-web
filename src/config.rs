@@ -38,3 +38,19 @@ pub fn save_config(config: &Config) -> Result<()> {
     std::fs::write(&path, content)?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::Config;
+
+    #[test]
+    fn port_defaults_to_debug_port() {
+        assert_eq!(Config::default().port(), 9222);
+    }
+
+    #[test]
+    fn port_uses_configured_value() {
+        let config = Config { port: Some(9444) };
+        assert_eq!(config.port(), 9444);
+    }
+}

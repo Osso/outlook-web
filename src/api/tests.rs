@@ -1,7 +1,7 @@
 use super::{
-    MessageReadStateAction, OutlookItemIdentity, add_category, build_delete_action_body,
-    build_get_user_configuration_body, build_mark_as_junk_body, build_move_action_body,
-    build_read_state_action_body, build_update_categories_body, normalize_owa_id,
+    OutlookItemIdentity, add_category, build_delete_action_body, build_get_user_configuration_body,
+    build_mark_as_junk_body, build_move_action_body, build_read_state_action_body,
+    build_update_categories_body, normalize_owa_id, parse_apply_conversation_action_response,
     parse_category_list_response, parse_unsubscribe_response, remove_category,
 };
 
@@ -186,6 +186,27 @@ fn parse_category_list_response_reports_owa_errors() {
 }
 
 #[test]
+fn parse_category_list_response_requires_xml_data() {
+    let response = serde_json::json!({
+        "Body": {
+            "ResponseMessages": {
+                "Items": [{
+                    "ResponseCode": "NoError",
+                    "UserConfiguration": {}
+                }]
+            }
+        }
+    });
+
+    let err = parse_category_list_response(&response.to_string()).unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "GetUserConfiguration response missing XmlData"
+    );
+}
+
+#[test]
 fn parse_unsubscribe_response_prefers_list_unsubscribe_header_url() {
     let response = serde_json::json!({
         "InternetMessageHeaders": [{
@@ -217,6 +238,59 @@ fn parse_unsubscribe_response_falls_back_to_body_url() {
     let url = parse_unsubscribe_response(&response.to_string()).unwrap();
 
     assert_eq!(url.as_deref(), Some("https://example.com/optout"));
+}
+
+#[test]
+fn parse_unsubscribe_response_ignores_mailto_only_header() {
+    let response = serde_json::json!({
+        "InternetMessageHeaders": [{
+            "Name": "List-Unsubscribe",
+            "Value": "<mailto:unsubscribe@example.com>"
+        }],
+        "Body": {
+            "Content": "Routine message with no opt-out link"
+        }
+    });
+
+    let url = parse_unsubscribe_response(&response.to_string()).unwrap();
+
+    assert_eq!(url, None);
+}
+
+#[test]
+fn parse_apply_conversation_action_response_accepts_no_error() {
+    let response = serde_json::json!({
+        "Body": {
+            "ResponseMessages": {
+                "Items": [{
+                    "ResponseCode": "NoError"
+                }]
+            }
+        }
+    });
+
+    parse_apply_conversation_action_response(&response.to_string()).unwrap();
+}
+
+#[test]
+fn parse_apply_conversation_action_response_reports_error_code() {
+    let response = serde_json::json!({
+        "Body": {
+            "ResponseMessages": {
+                "Items": [{
+                    "ResponseCode": "ErrorInvalidId",
+                    "ResponseClass": "Error"
+                }]
+            }
+        }
+    });
+
+    let err = parse_apply_conversation_action_response(&response.to_string()).unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "ApplyConversationAction failed: ErrorInvalidId (Error)"
+    );
 }
 
 #[test]
