@@ -3,20 +3,7 @@ use super::{
     build_get_user_configuration_body, build_mark_as_junk_body, build_move_action_body,
     build_read_state_action_body, build_update_categories_body, normalize_owa_id,
     parse_category_list_response, parse_unsubscribe_response, remove_category,
-    require_message_position,
 };
-
-#[test]
-fn require_message_position_returns_coordinates() {
-    let result = require_message_position(Some((12.5, 33.0)), "msg-1");
-    assert_eq!(result.unwrap(), (12.5, 33.0));
-}
-
-#[test]
-fn require_message_position_fails_when_missing() {
-    let err = require_message_position(None, "msg-1").unwrap_err();
-    assert_eq!(err.to_string(), "Message not found: msg-1");
-}
 
 #[test]
 fn read_state_action_body_sets_conversation_id_and_state() {

@@ -38,98 +38,6 @@ pub struct Client {
     port: u16,
 }
 
-const MENU_SETTLE_DELAY_MS: u64 = 500;
-const CATEGORY_SUBMENU_WAIT_MS: u64 = 200;
-const CATEGORY_SUBMENU_MAX_ATTEMPTS: u32 = 10;
-
-async fn settle_after_menu_interaction() {
-    tokio::time::sleep(tokio::time::Duration::from_millis(MENU_SETTLE_DELAY_MS)).await;
-}
-
-async fn ensure_message_is_visible(page: &Page, id: &str) -> Result<()> {
-    if crate::menu::wait_for_message(page, id).await? {
-        return Ok(());
-    }
-
-    anyhow::bail!("Message not found or not visible: {}", id);
-}
-
-fn require_message_position(position: Option<(f64, f64)>, id: &str) -> Result<(f64, f64)> {
-    position.ok_or_else(|| anyhow!("Message not found: {}", id))
-}
-
-async fn open_context_menu_for_message(page: &Page, id: &str) -> Result<()> {
-    if crate::menu::is_context_menu_open(page).await? {
-        return Ok(());
-    }
-
-    let position = crate::menu::get_message_position(page, id).await?;
-    let (x, y) = require_message_position(position, id)?;
-    crate::menu::open_context_menu_at(page, x, y).await
-}
-
-async fn is_category_submenu_open(page: &Page) -> Result<bool> {
-    if crate::menu::is_category_visible(page, "category").await? {
-        return Ok(true);
-    }
-
-    crate::menu::is_category_visible(page, "Manage categories").await
-}
-
-async fn wait_for_category_submenu(page: &Page) -> Result<()> {
-    for _ in 0..CATEGORY_SUBMENU_MAX_ATTEMPTS {
-        if is_category_submenu_open(page).await? {
-            return Ok(());
-        }
-        tokio::time::sleep(tokio::time::Duration::from_millis(CATEGORY_SUBMENU_WAIT_MS)).await;
-    }
-
-    anyhow::bail!("Category submenu didn't open");
-}
-
-async fn ensure_category_submenu_is_open(page: &Page) -> Result<()> {
-    if is_category_submenu_open(page).await? {
-        return Ok(());
-    }
-
-    if !crate::menu::is_categorize_button_visible(page).await? {
-        anyhow::bail!("Categorize button not found in context menu");
-    }
-
-    crate::menu::click_categorize(page, Some(300)).await?;
-    wait_for_category_submenu(page).await
-}
-
-async fn reopen_context_menu_and_category_submenu(page: &Page, id: &str) -> Result<()> {
-    crate::menu::close_menus(page).await?;
-    settle_after_menu_interaction().await;
-    open_context_menu_for_message(page, id).await?;
-    crate::menu::click_categorize(page, Some(500)).await
-}
-
-async fn ensure_category_exists(page: &Page, id: &str, label: &str) -> Result<()> {
-    if crate::menu::is_category_visible(page, label).await? {
-        return Ok(());
-    }
-
-    ensure_category_submenu_is_open(page).await?;
-    if crate::menu::is_category_visible(page, label).await? {
-        return Ok(());
-    }
-
-    crate::menu::create_category(page, label).await?;
-    reopen_context_menu_and_category_submenu(page, id).await
-}
-
-async fn apply_label_to_visible_message(page: &Page, id: &str, label: &str) -> Result<()> {
-    crate::menu::close_menus(page).await?;
-    settle_after_menu_interaction().await;
-    ensure_message_is_visible(page, id).await?;
-    open_context_menu_for_message(page, id).await?;
-    ensure_category_exists(page, id, label).await?;
-    crate::menu::click_category(page, label, Some(300)).await
-}
-
 async fn open_outlook_page(port: u16) -> Result<(Browser, Page)> {
     let browser = connect_or_start_browser(port).await?;
     let page = find_outlook_page(&browser).await?;
@@ -557,26 +465,11 @@ impl Client {
     }
 
     pub async fn add_label(&self, id: &str, label: &str) -> Result<()> {
-        match run_label_change_via_api(self.port, id, label, true).await {
-            Ok(()) => return Ok(()),
-            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
-            Err(_) => {}
-        }
-
-        let (_browser, page) = open_outlook_page(self.port).await?;
-        apply_label_to_visible_message(&page, id, label).await
+        run_label_change_via_api(self.port, id, label, true).await
     }
 
     pub async fn remove_label(&self, id: &str, label: &str) -> Result<()> {
-        match run_label_change_via_api(self.port, id, label, false).await {
-            Ok(()) => return Ok(()),
-            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
-            Err(_) => {}
-        }
-
-        // Browser fallback toggles the category by clicking it.
-        let (_browser, page) = open_outlook_page(self.port).await?;
-        apply_label_to_visible_message(&page, id, label).await
+        run_label_change_via_api(self.port, id, label, false).await
     }
 
     pub async fn get_unsubscribe_url(&self, id: &str) -> Result<Option<String>> {
@@ -592,54 +485,11 @@ impl Client {
     }
 
     pub async fn mark_spam(&self, id: &str) -> Result<()> {
-        match run_mark_as_junk_via_api(self.port, id, true).await {
-            Ok(()) => return Ok(()),
-            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
-            Err(_) => {}
-        }
-
-        use crate::menu::{click_menu_item, open_context_menu};
-
-        let browser = connect_or_start_browser(self.port).await?;
-        let page = find_outlook_page(&browser).await?;
-
-        let selector = crate::browser::message_selector(id);
-        open_context_menu(&page, &selector).await?;
-
-        // Click "Report" to open submenu
-        click_menu_item(&page, "report", Some(500)).await?;
-
-        // Click "Junk" in submenu
-        click_menu_item(&page, "junk", None).await?;
-
-        Ok(())
+        run_mark_as_junk_via_api(self.port, id, true).await
     }
 
     pub async fn unspam(&self, id: &str) -> Result<()> {
-        match run_mark_as_junk_via_api(self.port, id, false).await {
-            Ok(()) => return Ok(()),
-            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
-            Err(_) => {}
-        }
-
-        use crate::browser::navigate_to_junk;
-        use crate::menu::{click_menu_item, open_context_menu};
-
-        let browser = connect_or_start_browser(self.port).await?;
-        let page = find_outlook_page(&browser).await?;
-
-        navigate_to_junk(&page).await?;
-
-        let selector = crate::browser::message_selector(id);
-        open_context_menu(&page, &selector).await?;
-
-        // Try "Not junk" first, fall back to "Move to" -> "Inbox"
-        if click_menu_item(&page, "not junk", None).await.is_err() {
-            click_menu_item(&page, "move", Some(500)).await?;
-            click_menu_item(&page, "inbox", None).await?;
-        }
-
-        Ok(())
+        run_mark_as_junk_via_api(self.port, id, false).await
     }
 
     pub async fn mark_read(&self, id: &str) -> Result<()> {
@@ -651,23 +501,7 @@ impl Client {
     }
 
     pub async fn clear_labels(&self, id: &str) -> Result<()> {
-        match run_update_categories_via_api(self.port, id, &[]).await {
-            Ok(()) => return Ok(()),
-            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
-            Err(_) => {}
-        }
-
-        use crate::menu::{click_menu_item, open_context_menu};
-
-        let browser = connect_or_start_browser(self.port).await?;
-        let page = find_outlook_page(&browser).await?;
-
-        let selector = crate::browser::message_selector(id);
-        open_context_menu(&page, &selector).await?;
-
-        click_menu_item(&page, "categorize", Some(500)).await?;
-        click_menu_item(&page, "clear", None).await?;
-        Ok(())
+        run_update_categories_via_api(self.port, id, &[]).await
     }
 
     pub async fn list_labels(&self) -> Result<Vec<String>> {
