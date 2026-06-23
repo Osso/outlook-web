@@ -2,8 +2,8 @@ use super::{
     MessageReadStateAction, MessageShortcutAction, OutlookItemIdentity, add_category,
     build_delete_action_body, build_get_user_configuration_body, build_mark_as_junk_body,
     build_move_action_body, build_read_state_action_body, build_update_categories_body,
-    menu_item_for_read_state, normalize_owa_id, parse_category_list_response, remove_category,
-    require_message_position, shortcut_key_for_action,
+    menu_item_for_read_state, normalize_owa_id, parse_category_list_response,
+    parse_unsubscribe_response, remove_category, require_message_position, shortcut_key_for_action,
 };
 
 #[test]
@@ -217,6 +217,40 @@ fn parse_category_list_response_reports_owa_errors() {
         err.to_string(),
         "GetUserConfiguration failed: ErrorAccessDenied (Error)"
     );
+}
+
+#[test]
+fn parse_unsubscribe_response_prefers_list_unsubscribe_header_url() {
+    let response = serde_json::json!({
+        "InternetMessageHeaders": [{
+            "Name": "List-Unsubscribe",
+            "Value": "<mailto:unsubscribe@example.com>, <https://example.com/unsubscribe?id=123>"
+        }],
+        "Body": {
+            "Content": "Visit https://example.com/body-unsubscribe"
+        }
+    });
+
+    let url = parse_unsubscribe_response(&response.to_string()).unwrap();
+
+    assert_eq!(
+        url.as_deref(),
+        Some("https://example.com/unsubscribe?id=123")
+    );
+}
+
+#[test]
+fn parse_unsubscribe_response_falls_back_to_body_url() {
+    let response = serde_json::json!({
+        "InternetMessageHeaders": [],
+        "Body": {
+            "Content": "You can opt out at https://example.com/optout."
+        }
+    });
+
+    let url = parse_unsubscribe_response(&response.to_string()).unwrap();
+
+    assert_eq!(url.as_deref(), Some("https://example.com/optout"));
 }
 
 #[test]

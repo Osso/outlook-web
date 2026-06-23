@@ -170,6 +170,28 @@ struct OutlookItemIdentity {
     categories: Vec<String>,
 }
 
+#[derive(Debug, Deserialize)]
+struct OutlookUnsubscribeMessage {
+    #[serde(rename = "InternetMessageHeaders", default)]
+    internet_message_headers: Vec<OutlookInternetMessageHeader>,
+    #[serde(rename = "Body")]
+    body: Option<OutlookUnsubscribeBody>,
+}
+
+#[derive(Debug, Deserialize)]
+struct OutlookInternetMessageHeader {
+    #[serde(rename = "Name")]
+    name: String,
+    #[serde(rename = "Value")]
+    value: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct OutlookUnsubscribeBody {
+    #[serde(rename = "Content")]
+    content: Option<String>,
+}
+
 fn shortcut_key_for_action(action: MessageShortcutAction) -> &'static str {
     match action {
         MessageShortcutAction::Archive => "e",
@@ -236,6 +258,66 @@ fn parse_category_list_response(response_text: &str) -> Result<Vec<String>> {
         .ok_or_else(|| anyhow!("GetUserConfiguration response missing XmlData"))?;
     let xml = decode_category_xml(xml_data)?;
     parse_category_names_from_xml(&xml)
+}
+
+fn parse_unsubscribe_response(response_text: &str) -> Result<Option<String>> {
+    let message: OutlookUnsubscribeMessage =
+        serde_json::from_str(response_text).context("Failed to parse Outlook unsubscribe data")?;
+    Ok(find_unsubscribe_url(&message))
+}
+
+fn find_unsubscribe_url(message: &OutlookUnsubscribeMessage) -> Option<String> {
+    find_list_unsubscribe_url(&message.internet_message_headers).or_else(|| {
+        message
+            .body
+            .as_ref()
+            .and_then(|body| body.content.as_deref())
+            .and_then(find_body_unsubscribe_url)
+    })
+}
+
+fn find_list_unsubscribe_url(headers: &[OutlookInternetMessageHeader]) -> Option<String> {
+    headers
+        .iter()
+        .find(|header| header.name.eq_ignore_ascii_case("List-Unsubscribe"))
+        .and_then(|header| first_http_url(&header.value))
+}
+
+fn find_body_unsubscribe_url(body: &str) -> Option<String> {
+    first_http_url(body)
+        .filter(|url| body_mentions_unsubscribe(body) || url_mentions_unsubscribe(url))
+}
+
+fn body_mentions_unsubscribe(body: &str) -> bool {
+    let body = body.to_ascii_lowercase();
+    body.contains("unsubscribe") || body.contains("opt out") || body.contains("opt-out")
+}
+
+fn url_mentions_unsubscribe(url: &str) -> bool {
+    let url = url.to_ascii_lowercase();
+    url.contains("unsubscribe") || url.contains("optout") || url.contains("opt-out")
+}
+
+fn first_http_url(text: &str) -> Option<String> {
+    text.split(is_url_boundary)
+        .map(trim_url_punctuation)
+        .find(is_http_url)
+        .map(str::to_string)
+}
+
+fn is_url_boundary(character: char) -> bool {
+    character.is_whitespace() || matches!(character, '<' | '>' | '"' | '\'' | ',')
+}
+
+fn trim_url_punctuation(candidate: &str) -> &str {
+    candidate.trim_end_matches(['.', ';', ':', ')', ']', '}'])
+}
+
+fn is_http_url(candidate: &&str) -> bool {
+    let Ok(url) = reqwest::Url::parse(candidate) else {
+        return false;
+    };
+    matches!(url.scheme(), "http" | "https")
 }
 
 fn ensure_owa_response_ok(response_message: &Value, action: &str) -> Result<()> {
@@ -470,6 +552,24 @@ async fn list_labels_via_api(port: u16) -> Result<Vec<String>> {
     parse_category_list_response(&response_text)
 }
 
+async fn get_unsubscribe_url_via_api(port: u16, id: &str) -> Result<Option<String>> {
+    if id_looks_like_conversation_id(id) {
+        anyhow::bail!("unsubscribe requires a message id, got a conversation id");
+    }
+
+    let (_browser, page) = open_outlook_page(port).await?;
+    let token = crate::rest::extract_outlook_api_token(&page)
+        .await?
+        .ok_or_else(|| anyhow!("Outlook API token not found"))?;
+    let base_url = crate::rest::outlook_api_base_url(&page).await?;
+    let url = crate::rest::add_select_query(
+        crate::rest::outlook_message_url(base_url, id)?,
+        "InternetMessageHeaders,Body",
+    );
+    let response_text = crate::rest::get_outlook_api_text(url, &token).await?;
+    parse_unsubscribe_response(&response_text)
+}
+
 async fn run_label_change_via_api(port: u16, id: &str, label: &str, add: bool) -> Result<()> {
     let (_browser, page) = open_outlook_page(port).await?;
     let token = crate::rest::extract_outlook_api_token(&page)
@@ -526,47 +626,7 @@ impl Client {
     }
 
     pub async fn get_unsubscribe_url(&self, id: &str) -> Result<Option<String>> {
-        use crate::browser::click_element;
-
-        let browser = connect_or_start_browser(self.port).await?;
-        let page = find_outlook_page(&browser).await?;
-
-        let selector = crate::browser::message_selector(id);
-        click_element(&page, &selector, Some(2000)).await?;
-
-        // Search for unsubscribe links in the message body
-        let script = r#"
-            (() => {
-                const bodyEl = document.querySelector('div[role="document"]');
-                if (!bodyEl) return null;
-
-                // Look for links with "unsubscribe" in text or href
-                const links = bodyEl.querySelectorAll('a[href]');
-                for (const link of links) {
-                    const href = link.href || '';
-                    const text = link.textContent?.toLowerCase() || '';
-                    if (text.includes('unsubscribe') ||
-                        text.includes('opt out') ||
-                        text.includes('opt-out') ||
-                        href.toLowerCase().includes('unsubscribe') ||
-                        href.toLowerCase().includes('optout')) {
-                        return href;
-                    }
-                }
-
-                // Also check for List-Unsubscribe in any visible headers
-                const allText = bodyEl.innerText || '';
-                const match = allText.match(/unsubscribe[:\s]*(https?:\/\/[^\s<>"]+)/i);
-                if (match) {
-                    return match[1];
-                }
-
-                return null;
-            })()
-        "#;
-
-        let result = page.evaluate(script).await?;
-        Ok(result.into_value::<Option<String>>().unwrap_or(None))
+        get_unsubscribe_url_via_api(self.port, id).await
     }
 
     pub async fn archive(&self, id: &str) -> Result<()> {
