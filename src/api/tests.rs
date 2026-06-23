@@ -157,6 +157,21 @@ fn update_categories_body_sets_item_categories() {
 }
 
 #[test]
+fn update_categories_body_allows_empty_categories() {
+    let item = OutlookItemIdentity {
+        id: "item-1".to_string(),
+        change_key: "change-1".to_string(),
+        categories: vec!["Existing".to_string()],
+    };
+    let body = build_update_categories_body(&item, &[]);
+
+    assert_eq!(
+        body["Body"]["ItemChanges"][0]["Updates"][0]["Item"]["Categories"],
+        serde_json::json!([])
+    );
+}
+
+#[test]
 fn add_category_appends_without_duplicates() {
     let categories = vec!["Existing".to_string()];
 

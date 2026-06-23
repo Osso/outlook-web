@@ -621,6 +621,12 @@ impl Client {
     }
 
     pub async fn clear_labels(&self, id: &str) -> Result<()> {
+        match run_update_categories_via_api(self.port, id, &[]).await {
+            Ok(()) => return Ok(()),
+            Err(err) if !id_looks_like_conversation_id(id) => return Err(err),
+            Err(_) => {}
+        }
+
         use crate::menu::{click_menu_item, open_context_menu};
 
         let browser = connect_or_start_browser(self.port).await?;
