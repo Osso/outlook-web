@@ -1,30 +1,12 @@
 use crate::api::Message;
 use crate::browser::{connect_or_start_browser, find_outlook_page, navigate_to_inbox};
+use crate::rest::{
+    OUTLOOK_API_SELECT_READ, add_select_query, extract_outlook_api_token, get_outlook_api_text,
+    non_empty_string, outlook_api_base_url, outlook_message_url, outlook_messages_url,
+};
 use anyhow::{Context, Result};
 use chromiumoxide::Page;
-use reqwest::Url;
 use serde::Deserialize;
-
-const OUTLOOK_API_SELECT_LIST: &str =
-    "Id,Subject,From,BodyPreview,IsRead,Categories,ReceivedDateTime";
-const OUTLOOK_API_SELECT_READ: &str = "Id,Subject,From,BodyPreview,Body,IsRead,Categories";
-const OUTLOOK_TOKEN_TARGET: &str = "service::outlook.office.com::mbi_ssl";
-const EXTRACT_OUTLOOK_API_TOKEN_JS: &str = r#"
-    (() => {
-        const target = "service::outlook.office.com::mbi_ssl";
-        for (let i = 0; i < localStorage.length; i++) {
-            const key = localStorage.key(i);
-            if (!key || !key.includes("|accesstoken|")) continue;
-            try {
-                const entry = JSON.parse(localStorage.getItem(key) || "{}");
-                if ((entry.target || "").toLowerCase() === target) {
-                    return entry.secret || "";
-                }
-            } catch (_) {}
-        }
-        return "";
-    })()
-"#;
 
 /// JavaScript function to extract labels from an element
 const EXTRACT_LABELS_JS: &str = r#"
@@ -230,13 +212,6 @@ struct OutlookBody {
     content: Option<String>,
 }
 
-fn non_empty_string(value: Option<String>) -> Option<String> {
-    value.and_then(|text| {
-        let trimmed = text.trim();
-        if trimmed.is_empty() { None } else { Some(text) }
-    })
-}
-
 fn outlook_sender_name(recipient: Option<OutlookRecipient>) -> Option<String> {
     let email_address = recipient?.email_address?;
     non_empty_string(email_address.name).or_else(|| non_empty_string(email_address.address))
@@ -270,62 +245,6 @@ fn parse_outlook_message(message_json: &str) -> Result<Message> {
     Ok(outlook_message_to_message(message))
 }
 
-async fn extract_outlook_api_token(page: &Page) -> Result<Option<String>> {
-    debug_assert!(EXTRACT_OUTLOOK_API_TOKEN_JS.contains(OUTLOOK_TOKEN_TARGET));
-    let result = page.evaluate(EXTRACT_OUTLOOK_API_TOKEN_JS).await?;
-    let token = result.into_value::<String>().unwrap_or_default();
-    Ok(non_empty_string(Some(token)))
-}
-
-async fn outlook_api_base_url(page: &Page) -> Result<&'static str> {
-    let page_url = page.url().await?.unwrap_or_default();
-    if page_url.contains("outlook.live.com") {
-        Ok("https://outlook.live.com")
-    } else {
-        Ok("https://outlook.office.com")
-    }
-}
-
-fn outlook_api_auth_header(token: &str) -> String {
-    format!("MSAuth1.0 usertoken=\"{}\", type=\"MSACT\"", token)
-}
-
-fn outlook_messages_url(base_url: &str, max: u32) -> Result<Url> {
-    let mut url = Url::parse(base_url)?.join("/api/v2.0/me/messages")?;
-    url.query_pairs_mut()
-        .append_pair("$top", &max.to_string())
-        .append_pair("$select", OUTLOOK_API_SELECT_LIST);
-    Ok(url)
-}
-
-fn outlook_message_url(base_url: &str, id: &str) -> Result<Url> {
-    let mut url = Url::parse(base_url)?.join("/api/v2.0/me/messages/")?;
-    url.path_segments_mut()
-        .map_err(|_| anyhow::anyhow!("Outlook API base URL cannot be a base"))?
-        .push(id);
-    url.query_pairs_mut()
-        .append_pair("$select", OUTLOOK_API_SELECT_READ);
-    Ok(url)
-}
-
-async fn get_outlook_api_text(url: Url, token: &str) -> Result<String> {
-    let response = reqwest::Client::new()
-        .get(url)
-        .header("Authorization", outlook_api_auth_header(token))
-        .header("Accept", "application/json")
-        .header("Prefer", "outlook.body-content-type=\"text\"")
-        .send()
-        .await
-        .context("Outlook API request failed")?
-        .error_for_status()
-        .context("Outlook API returned an error")?;
-
-    response
-        .text()
-        .await
-        .context("Failed to read Outlook API response")
-}
-
 async fn list_messages_via_api(page: &Page, max: u32) -> Result<Vec<Message>> {
     let token = extract_outlook_api_token(page)
         .await?
@@ -340,7 +259,8 @@ async fn get_message_via_api(page: &Page, id: &str) -> Result<Message> {
         .await?
         .ok_or_else(|| anyhow::anyhow!("Outlook API token not found"))?;
     let base_url = outlook_api_base_url(page).await?;
-    let response_text = get_outlook_api_text(outlook_message_url(base_url, id)?, &token).await?;
+    let url = add_select_query(outlook_message_url(base_url, id)?, OUTLOOK_API_SELECT_READ);
+    let response_text = get_outlook_api_text(url, &token).await?;
     parse_outlook_message(&response_text)
 }
 
