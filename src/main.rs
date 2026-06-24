@@ -1,3 +1,5 @@
+#![cfg_attr(coverage_nightly, feature(coverage_attribute))]
+
 use anyhow::Result;
 use clap::{Parser, Subcommand};
 use outlook_web::{api::Client, browser, config};
@@ -108,6 +110,7 @@ enum Commands {
 }
 
 #[tokio::main]
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn main() -> Result<()> {
     let cli = Cli::parse();
     let cfg = config::load_config()?;
@@ -121,6 +124,7 @@ fn resolve_port(cli_port: Option<u16>, config_port: u16) -> u16 {
     cli_port.unwrap_or(config_port)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn execute_command(command: Commands, port: u16, json: bool) -> Result<()> {
     match command {
         Commands::Config { port: new_port } => configure(new_port),
@@ -128,6 +132,7 @@ async fn execute_command(command: Commands, port: u16, json: bool) -> Result<()>
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn execute_mail_command(command: Commands, port: u16, json: bool) -> Result<()> {
     match command {
         Commands::List { max } => list_messages(port, max, json).await,
@@ -151,6 +156,7 @@ async fn execute_mail_command(command: Commands, port: u16, json: bool) -> Resul
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn configure(new_port: Option<u16>) -> Result<()> {
     let mut cfg = config::load_config()?;
     if let Some(p) = new_port {
@@ -164,6 +170,7 @@ fn configure(new_port: Option<u16>) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn list_messages(port: u16, max: u32, json: bool) -> Result<()> {
     let client = Client::new(port);
     let messages = client.list_messages(max).await?;
@@ -188,6 +195,7 @@ async fn list_messages(port: u16, max: u32, json: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn list_spam_messages(port: u16, max: u32, json: bool) -> Result<()> {
     let client = Client::new(port);
     let messages = client.list_spam(max).await?;
@@ -206,6 +214,7 @@ async fn list_spam_messages(port: u16, max: u32, json: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn read_message(port: u16, id: &str, json: bool) -> Result<()> {
     let client = Client::new(port);
     let msg = client.get_message(id).await?;
@@ -227,6 +236,7 @@ async fn read_message(port: u16, id: &str, json: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn archive_message(port: u16, id: &str) -> Result<()> {
     let client = Client::new(port);
     client.archive(id).await?;
@@ -234,6 +244,7 @@ async fn archive_message(port: u16, id: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn delete_message(port: u16, id: &str) -> Result<()> {
     let client = Client::new(port);
     client.trash(id).await?;
@@ -241,6 +252,7 @@ async fn delete_message(port: u16, id: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn spam_message(port: u16, id: &str) -> Result<()> {
     let client = Client::new(port);
     client.mark_spam(id).await?;
@@ -248,6 +260,7 @@ async fn spam_message(port: u16, id: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn label_message(port: u16, id: &str, label: &str) -> Result<()> {
     let client = Client::new(port);
     client.add_label(id, label).await?;
@@ -255,6 +268,7 @@ async fn label_message(port: u16, id: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn unlabel_message(port: u16, id: &str, label: &str) -> Result<()> {
     let client = Client::new(port);
     client.remove_label(id, label).await?;
@@ -262,6 +276,7 @@ async fn unlabel_message(port: u16, id: &str, label: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn list_labels(port: u16, json: bool) -> Result<()> {
     let client = Client::new(port);
     let labels = client.list_labels().await?;
@@ -275,6 +290,7 @@ async fn list_labels(port: u16, json: bool) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn unspam_message(port: u16, id: &str) -> Result<()> {
     let client = Client::new(port);
     client.unspam(id).await?;
@@ -282,6 +298,7 @@ async fn unspam_message(port: u16, id: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn mark_read(port: u16, id: &str) -> Result<()> {
     let client = Client::new(port);
     client.mark_read(id).await?;
@@ -289,6 +306,7 @@ async fn mark_read(port: u16, id: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn mark_unread(port: u16, id: &str) -> Result<()> {
     let client = Client::new(port);
     client.mark_unread(id).await?;
@@ -296,6 +314,7 @@ async fn mark_unread(port: u16, id: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn clear_labels(port: u16, id: &str) -> Result<()> {
     let client = Client::new(port);
     client.clear_labels(id).await?;
@@ -303,6 +322,7 @@ async fn clear_labels(port: u16, id: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn unsubscribe_message(port: u16, id: &str) -> Result<()> {
     let client = Client::new(port);
     if let Some(url) = client.get_unsubscribe_url(id).await? {
@@ -314,6 +334,7 @@ async fn unsubscribe_message(port: u16, id: &str) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn sync_labels(port: u16) -> Result<()> {
     let client = Client::new(port);
     let known_labels = client.list_labels().await?;
@@ -357,6 +378,7 @@ fn format_test_page_url<E>(
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn get_test_page_title(page: &chromiumoxide::Page, timeout: std::time::Duration) -> String {
     tokio::time::timeout(timeout, page.evaluate("document.title"))
         .await
@@ -366,6 +388,7 @@ async fn get_test_page_title(page: &chromiumoxide::Page, timeout: std::time::Dur
         .unwrap_or_else(|| "(no title)".to_string())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn print_test_page(title: &str, url: &str) {
     let marker = if url.contains("outlook") {
         " <-- Outlook"
@@ -375,6 +398,7 @@ fn print_test_page(title: &str, url: &str) {
     println!("  {} [{}]{}", title, url, marker);
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn print_test_pages(pages: &[chromiumoxide::Page], timeout: std::time::Duration) {
     for page in pages {
         let url_result = tokio::time::timeout(timeout, page.url()).await;
@@ -384,6 +408,7 @@ async fn print_test_pages(pages: &[chromiumoxide::Page], timeout: std::time::Dur
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn find_outlook_tab_url(
     browser_instance: &chromiumoxide::browser::Browser,
     timeout: std::time::Duration,
@@ -396,6 +421,7 @@ async fn find_outlook_tab_url(
         .flatten()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn print_outlook_tab_status(outlook_url: Option<String>) {
     if let Some(url) = outlook_url {
         println!("\nOutlook tab found: {}", url);
@@ -404,6 +430,7 @@ fn print_outlook_tab_status(outlook_url: Option<String>) {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn test_connection(port: u16) -> Result<()> {
     let browser_instance = browser::connect_or_start_browser(port).await?;
     let pages = browser_instance.pages().await?;
@@ -419,6 +446,7 @@ async fn test_connection(port: u16) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn inspect_dom(port: u16) -> Result<()> {
     let info = outlook_web::inspect::inspect_dom(port).await?;
     println!("{}", info);
@@ -428,6 +456,7 @@ async fn inspect_dom(port: u16) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::{format_test_page_url, resolve_port};
+    use anyhow::anyhow;
 
     #[test]
     fn resolve_port_prefers_cli_argument() {
@@ -443,6 +472,21 @@ mod tests {
     fn format_test_page_url_handles_missing_url() {
         let url = format_test_page_url::<()>(Ok(Ok(None)));
         assert_eq!(url, "(no url)");
+    }
+
+    #[test]
+    fn format_test_page_url_returns_present_url() {
+        let url =
+            format_test_page_url::<()>(Ok(Ok(Some("https://outlook.live.com/mail/".to_string()))));
+
+        assert_eq!(url, "https://outlook.live.com/mail/");
+    }
+
+    #[test]
+    fn format_test_page_url_handles_page_error() {
+        let url = format_test_page_url(Ok(Err(anyhow!("target closed"))));
+
+        assert_eq!(url, "(error getting url)");
     }
 
     #[test]

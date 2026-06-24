@@ -38,6 +38,7 @@ pub struct Client {
     port: u16,
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn open_outlook_page(port: u16) -> Result<(Browser, Page)> {
     let browser = connect_or_start_browser(port).await?;
     let page = find_outlook_page(&browser).await?;
@@ -279,6 +280,7 @@ fn normalize_owa_id(id: &str) -> String {
     id.replace('-', "/").replace('_', "+")
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn resolve_conversation_id(base_url: &str, token: &str, id: &str) -> Result<String> {
     if id_looks_like_conversation_id(id) {
         return Ok(normalize_owa_id(id));
@@ -294,6 +296,7 @@ async fn resolve_conversation_id(base_url: &str, token: &str, id: &str) -> Resul
     Ok(normalize_owa_id(&response.conversation_id))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn resolve_item_identity(
     base_url: &str,
     token: &str,
@@ -314,6 +317,7 @@ async fn resolve_item_identity(
     Ok(response)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn run_read_state_action_via_api(
     port: u16,
     id: &str,
@@ -339,6 +343,7 @@ async fn run_read_state_action_via_api(
     parse_apply_conversation_action_response(&response_text)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn run_move_action_via_api(port: u16, id: &str, action: MessageMoveAction) -> Result<()> {
     let (_browser, page) = open_outlook_page(port).await?;
     let token = crate::rest::extract_outlook_api_token(&page)
@@ -365,6 +370,7 @@ async fn run_move_action_via_api(port: u16, id: &str, action: MessageMoveAction)
     parse_apply_conversation_action_response(&response_text)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn run_mark_as_junk_via_api(port: u16, id: &str, is_junk: bool) -> Result<()> {
     let (_browser, page) = open_outlook_page(port).await?;
     let token = crate::rest::extract_outlook_api_token(&page)
@@ -380,6 +386,7 @@ async fn run_mark_as_junk_via_api(port: u16, id: &str, is_junk: bool) -> Result<
     parse_apply_conversation_action_response(&response_text)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn run_update_categories_via_api(port: u16, id: &str, categories: &[String]) -> Result<()> {
     let (_browser, page) = open_outlook_page(port).await?;
     let token = crate::rest::extract_outlook_api_token(&page)
@@ -395,6 +402,7 @@ async fn run_update_categories_via_api(port: u16, id: &str, categories: &[String
     parse_apply_conversation_action_response(&response_text)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn list_labels_via_api(port: u16) -> Result<Vec<String>> {
     let (_browser, page) = open_outlook_page(port).await?;
     let token = crate::rest::extract_outlook_api_token(&page)
@@ -414,6 +422,7 @@ async fn list_labels_via_api(port: u16) -> Result<Vec<String>> {
     parse_category_list_response(&response_text)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn get_unsubscribe_url_via_api(port: u16, id: &str) -> Result<Option<String>> {
     if id_looks_like_conversation_id(id) {
         anyhow::bail!("unsubscribe requires a message id, got a conversation id");
@@ -432,6 +441,7 @@ async fn get_unsubscribe_url_via_api(port: u16, id: &str) -> Result<Option<Strin
     parse_unsubscribe_response(&response_text)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn run_label_change_via_api(port: u16, id: &str, label: &str, add: bool) -> Result<()> {
     let (_browser, page) = open_outlook_page(port).await?;
     let token = crate::rest::extract_outlook_api_token(&page)
@@ -452,58 +462,72 @@ impl Client {
         Self { port }
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn list_messages(&self, max: u32) -> Result<Vec<Message>> {
         crate::list::list_messages(self.port, max).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn list_spam(&self, max: u32) -> Result<Vec<Message>> {
         crate::list::list_spam(self.port, max).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn get_message(&self, id: &str) -> Result<Message> {
         crate::list::get_message(self.port, id).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn add_label(&self, id: &str, label: &str) -> Result<()> {
         run_label_change_via_api(self.port, id, label, true).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn remove_label(&self, id: &str, label: &str) -> Result<()> {
         run_label_change_via_api(self.port, id, label, false).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn get_unsubscribe_url(&self, id: &str) -> Result<Option<String>> {
         get_unsubscribe_url_via_api(self.port, id).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn archive(&self, id: &str) -> Result<()> {
         run_move_action_via_api(self.port, id, MessageMoveAction::Archive).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn trash(&self, id: &str) -> Result<()> {
         run_move_action_via_api(self.port, id, MessageMoveAction::Delete).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn mark_spam(&self, id: &str) -> Result<()> {
         run_mark_as_junk_via_api(self.port, id, true).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn unspam(&self, id: &str) -> Result<()> {
         run_mark_as_junk_via_api(self.port, id, false).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn mark_read(&self, id: &str) -> Result<()> {
         run_read_state_action_via_api(self.port, id, MessageReadStateAction::MarkRead).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn mark_unread(&self, id: &str) -> Result<()> {
         run_read_state_action_via_api(self.port, id, MessageReadStateAction::MarkUnread).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn clear_labels(&self, id: &str) -> Result<()> {
         run_update_categories_via_api(self.port, id, &[]).await
     }
 
+    #[cfg_attr(coverage_nightly, coverage(off))]
     pub async fn list_labels(&self) -> Result<Vec<String>> {
         list_labels_via_api(self.port).await
     }

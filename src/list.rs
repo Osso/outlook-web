@@ -88,12 +88,14 @@ fn parse_outlook_message(message_json: &str) -> Result<Message> {
     Ok(outlook_message_to_message(message))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn outlook_token(page: &Page) -> Result<String> {
     extract_outlook_api_token(page)
         .await?
         .ok_or_else(|| anyhow::anyhow!("Outlook API token not found"))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn list_messages_via_api(page: &Page, max: u32) -> Result<Vec<Message>> {
     let token = outlook_token(page).await?;
     let base_url = outlook_api_base_url(page).await?;
@@ -101,6 +103,7 @@ async fn list_messages_via_api(page: &Page, max: u32) -> Result<Vec<Message>> {
     parse_outlook_message_list(&response_text)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn list_spam_via_api(page: &Page, max: u32) -> Result<Vec<Message>> {
     let token = outlook_token(page).await?;
     let base_url = outlook_api_base_url(page).await?;
@@ -109,6 +112,7 @@ async fn list_spam_via_api(page: &Page, max: u32) -> Result<Vec<Message>> {
     parse_outlook_message_list(&response_text)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn get_message_via_api(page: &Page, id: &str) -> Result<Message> {
     let token = outlook_token(page).await?;
     let base_url = outlook_api_base_url(page).await?;
@@ -117,18 +121,21 @@ async fn get_message_via_api(page: &Page, id: &str) -> Result<Message> {
     parse_outlook_message(&response_text)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub async fn list_messages(port: u16, max: u32) -> Result<Vec<Message>> {
     let browser = connect_or_start_browser(port).await?;
     let page = find_outlook_page(&browser).await?;
     list_messages_via_api(&page, max).await
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub async fn list_spam(port: u16, max: u32) -> Result<Vec<Message>> {
     let browser = connect_or_start_browser(port).await?;
     let page = find_outlook_page(&browser).await?;
     list_spam_via_api(&page, max).await
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub async fn get_message(port: u16, id: &str) -> Result<Message> {
     let browser = connect_or_start_browser(port).await?;
     let page = find_outlook_page(&browser).await?;

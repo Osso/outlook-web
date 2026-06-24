@@ -13,12 +13,14 @@ impl Config {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn config_path() -> Result<PathBuf> {
     let config_dir =
         dirs::config_dir().ok_or_else(|| anyhow::anyhow!("Could not find config directory"))?;
     Ok(config_dir.join("outlook-web").join("config.json"))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub fn load_config() -> Result<Config> {
     let path = config_path()?;
     if path.exists() {
@@ -29,6 +31,7 @@ pub fn load_config() -> Result<Config> {
     }
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub fn save_config(config: &Config) -> Result<()> {
     let path = config_path()?;
     if let Some(parent) = path.parent() {

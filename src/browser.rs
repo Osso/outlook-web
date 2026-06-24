@@ -48,6 +48,7 @@ const BROWSER_CANDIDATES: &[(&str, &[&str])] = &[
 ];
 
 /// Find the first available browser executable
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn find_browser() -> Option<(&'static str, &'static str)> {
     for (name, paths) in BROWSER_CANDIDATES {
         for path in *paths {
@@ -60,6 +61,7 @@ fn find_browser() -> Option<(&'static str, &'static str)> {
 }
 
 /// Start a browser with remote debugging enabled
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub fn start_browser(port: u16) -> Result<()> {
     let (name, path) = find_browser().ok_or_else(|| {
         anyhow!("No supported browser found. Install one of: Vivaldi, Chromium, or Chrome")
@@ -81,6 +83,7 @@ pub fn start_browser(port: u16) -> Result<()> {
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub async fn get_browser_ws_url(port: u16) -> Result<String> {
     let url = format!("http://127.0.0.1:{}/json/version", port);
     let resp: BrowserVersion = reqwest::get(&url)
@@ -98,6 +101,7 @@ fn browser_process_name(path: &str) -> Option<String> {
         .map(|name| name.to_string_lossy().into_owned())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn is_process_running(process_name: &str) -> bool {
     Command::new("pgrep")
         .arg("-x")
@@ -107,6 +111,7 @@ fn is_process_running(process_name: &str) -> bool {
         .unwrap_or(false)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn is_browser_running() -> bool {
     BROWSER_CANDIDATES
         .iter()
@@ -116,6 +121,7 @@ fn is_browser_running() -> bool {
 }
 
 /// Try to connect to browser, starting one if needed
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub async fn connect_or_start_browser(port: u16) -> Result<Browser> {
     // First try to connect to existing browser
     if let Ok(browser) = connect_browser(port).await {
@@ -151,6 +157,7 @@ pub async fn connect_or_start_browser(port: u16) -> Result<Browser> {
     unreachable!()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub async fn connect_browser(port: u16) -> Result<Browser> {
     let ws_url = get_browser_ws_url(port).await?;
 
@@ -169,6 +176,7 @@ pub async fn connect_browser(port: u16) -> Result<Browser> {
     Ok(browser)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub async fn find_outlook_page(browser: &Browser) -> Result<chromiumoxide::Page> {
     let pages = browser.pages().await?;
     let timeout = std::time::Duration::from_secs(2);

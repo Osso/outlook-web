@@ -11,6 +11,9 @@ path = "src/lib.rs"
 name = "outlook-web"
 path = "src/main.rs"
 
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ['cfg(coverage_nightly)'] }
+
 [dependencies]
 anyhow = "1"
 base64 = "0.22"

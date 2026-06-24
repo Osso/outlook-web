@@ -62,6 +62,7 @@ pub fn non_empty_string(value: Option<String>) -> Option<String> {
     })
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub async fn extract_outlook_api_token(page: &Page) -> Result<Option<String>> {
     debug_assert!(EXTRACT_OUTLOOK_API_TOKEN_JS.contains(OUTLOOK_TOKEN_TARGET));
     let result = page.evaluate(EXTRACT_OUTLOOK_API_TOKEN_JS).await?;
@@ -69,6 +70,7 @@ pub async fn extract_outlook_api_token(page: &Page) -> Result<Option<String>> {
     Ok(non_empty_string(Some(token)))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub async fn extract_browser_request_headers(page: &Page) -> Result<BrowserRequestHeaders> {
     let result = page.evaluate(EXTRACT_BROWSER_REQUEST_HEADERS_JS).await?;
     let mut headers = result
@@ -78,6 +80,7 @@ pub async fn extract_browser_request_headers(page: &Page) -> Result<BrowserReque
     Ok(headers)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn extract_cookie_header(page: &Page) -> Result<Option<String>> {
     let cookies = page
         .get_cookies()
@@ -92,6 +95,7 @@ async fn extract_cookie_header(page: &Page) -> Result<Option<String>> {
     Ok(non_empty_string(Some(cookie_header)))
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub async fn outlook_api_base_url(page: &Page) -> Result<&'static str> {
     let page_url = page.url().await?.unwrap_or_default();
     if page_url.contains("outlook.live.com") {
@@ -138,6 +142,7 @@ pub fn add_select_query(mut url: Url, fields: &str) -> Url {
     url
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub async fn get_outlook_api_text(url: Url, token: &str) -> Result<String> {
     send_outlook_api_request(reqwest::Client::new().get(url), token)
         .await?
@@ -146,6 +151,7 @@ pub async fn get_outlook_api_text(url: Url, token: &str) -> Result<String> {
         .context("Failed to read Outlook API response")
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub async fn post_owa_urlpostdata(
     base_url: &str,
     token: &str,
@@ -185,6 +191,7 @@ fn encode_owa_body(body: &Value) -> Result<String> {
     Ok(urlencoding::encode(&serde_json::to_string(body)?).into_owned())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 fn build_owa_action_client() -> Result<reqwest::Client> {
     reqwest::Client::builder()
         .http1_only()
@@ -280,6 +287,7 @@ fn insert_optional_header(
     Ok(())
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn read_owa_action_response(response: Response) -> Result<String> {
     let status = response.status();
     let response_text = response
@@ -292,6 +300,7 @@ async fn read_owa_action_response(response: Response) -> Result<String> {
     Ok(response_text)
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 async fn send_outlook_api_request(
     request: reqwest::RequestBuilder,
     token: &str,

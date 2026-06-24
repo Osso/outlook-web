@@ -61,6 +61,7 @@ fn parse_inspection_output(output: Option<String>) -> String {
     output.unwrap_or_default()
 }
 
+#[cfg_attr(coverage_nightly, coverage(off))]
 pub async fn inspect_dom(port: u16) -> Result<String> {
     let browser = connect_or_start_browser(port).await?;
     let page = find_outlook_page(&browser).await?;

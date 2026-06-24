@@ -1,8 +1,10 @@
 use super::{
-    OutlookItemIdentity, add_category, build_delete_action_body, build_get_user_configuration_body,
-    build_mark_as_junk_body, build_move_action_body, build_read_state_action_body,
-    build_update_categories_body, normalize_owa_id, parse_apply_conversation_action_response,
-    parse_category_list_response, parse_unsubscribe_response, remove_category,
+    MessageMoveAction, MessageReadStateAction, OutlookItemIdentity, add_category,
+    build_delete_action_body, build_get_user_configuration_body, build_mark_as_junk_body,
+    build_move_action_body, build_read_state_action_body, build_update_categories_body,
+    destination_folder_for_move, id_looks_like_conversation_id, normalize_owa_id,
+    parse_apply_conversation_action_response, parse_category_list_response,
+    parse_unsubscribe_response, read_state_value, remove_category,
 };
 
 #[test]
@@ -25,6 +27,21 @@ fn read_state_action_body_sets_conversation_id_and_state() {
         unread_body["Body"]["ConversationActions"][0]["IsRead"],
         false
     );
+}
+
+#[test]
+fn read_state_value_maps_actions_to_boolean_state() {
+    assert!(read_state_value(MessageReadStateAction::MarkRead));
+    assert!(!read_state_value(MessageReadStateAction::MarkUnread));
+}
+
+#[test]
+fn move_action_destination_distinguishes_archive_and_delete() {
+    assert_eq!(
+        destination_folder_for_move(MessageMoveAction::Archive),
+        Some("archive")
+    );
+    assert_eq!(destination_folder_for_move(MessageMoveAction::Delete), None);
 }
 
 #[test]
@@ -207,6 +224,29 @@ fn parse_category_list_response_requires_xml_data() {
 }
 
 #[test]
+fn parse_category_list_response_reports_invalid_base64() {
+    let response = serde_json::json!({
+        "Body": {
+            "ResponseMessages": {
+                "Items": [{
+                    "ResponseCode": "NoError",
+                    "UserConfiguration": {
+                        "XmlData": "not base64!"
+                    }
+                }]
+            }
+        }
+    });
+
+    let err = parse_category_list_response(&response.to_string()).unwrap_err();
+
+    assert!(
+        err.to_string()
+            .contains("Failed to decode CategoryList XmlData")
+    );
+}
+
+#[test]
 fn parse_unsubscribe_response_prefers_list_unsubscribe_header_url() {
     let response = serde_json::json!({
         "InternetMessageHeaders": [{
@@ -291,6 +331,30 @@ fn parse_apply_conversation_action_response_reports_error_code() {
         err.to_string(),
         "ApplyConversationAction failed: ErrorInvalidId (Error)"
     );
+}
+
+#[test]
+fn parse_apply_conversation_action_response_uses_unknown_defaults() {
+    let response = serde_json::json!({
+        "Body": {
+            "ResponseMessages": {
+                "Items": [{}]
+            }
+        }
+    });
+
+    let err = parse_apply_conversation_action_response(&response.to_string()).unwrap_err();
+
+    assert_eq!(
+        err.to_string(),
+        "ApplyConversationAction failed: Unknown (Unknown)"
+    );
+}
+
+#[test]
+fn conversation_id_detection_matches_owa_prefix() {
+    assert!(id_looks_like_conversation_id("AQQkADAwATYwMA=="));
+    assert!(!id_looks_like_conversation_id("message-id"));
 }
 
 #[test]
