@@ -100,37 +100,54 @@ async fn live_reversible_message_actions() -> Result<()> {
     let message_id = require_mutation_message_id()?;
     let original = client.get_message(&message_id).await?;
     let conversation_id = require_conversation_id(&original)?.to_string();
-    let original_labels = original.labels.clone();
 
-    client.mark_unread(&message_id).await?;
-    let unread = client.get_message(&message_id).await?;
+    verify_read_state_round_trip(&client, &message_id).await?;
+    verify_label_round_trip(&client, &message_id, &original.labels).await?;
+    verify_spam_round_trip(&client, &message_id, &conversation_id).await
+}
+
+async fn verify_read_state_round_trip(client: &Client, message_id: &str) -> Result<()> {
+    client.mark_unread(message_id).await?;
+    let unread = client.get_message(message_id).await?;
     if !unread.is_unread {
         anyhow::bail!("mark_unread did not update IsRead");
     }
 
-    client.mark_read(&message_id).await?;
-    let read = client.get_message(&message_id).await?;
+    client.mark_read(message_id).await?;
+    let read = client.get_message(message_id).await?;
     if read.is_unread {
         anyhow::bail!("mark_read did not update IsRead");
     }
+    Ok(())
+}
 
-    client.add_label(&message_id, TEMP_LABEL).await?;
-    let labeled = client.get_message(&message_id).await?;
+async fn verify_label_round_trip(
+    client: &Client,
+    message_id: &str,
+    original_labels: &[String],
+) -> Result<()> {
+    client.add_label(message_id, TEMP_LABEL).await?;
+    let labeled = client.get_message(message_id).await?;
     if !labeled.labels.iter().any(|label| label == TEMP_LABEL) {
         anyhow::bail!("label was not applied");
     }
 
-    client.remove_label(&message_id, TEMP_LABEL).await?;
-    client.clear_labels(&message_id).await?;
-    let cleared = client.get_message(&message_id).await?;
+    client.remove_label(message_id, TEMP_LABEL).await?;
+    client.clear_labels(message_id).await?;
+    let cleared = client.get_message(message_id).await?;
     if !cleared.labels.is_empty() {
         anyhow::bail!("clear_labels left categories behind");
     }
-    restore_original_labels(&client, &message_id, &original_labels).await?;
+    restore_original_labels(client, message_id, original_labels).await
+}
 
-    client.mark_spam(&message_id).await?;
-    let junk_message = find_junk_message_by_conversation(&client, &conversation_id).await?;
+async fn verify_spam_round_trip(
+    client: &Client,
+    message_id: &str,
+    conversation_id: &str,
+) -> Result<()> {
+    client.mark_spam(message_id).await?;
+    let junk_message = find_junk_message_by_conversation(client, conversation_id).await?;
     client.unspam(require_message_id(&junk_message)?).await?;
-
     Ok(())
 }
