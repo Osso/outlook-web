@@ -4,6 +4,7 @@ use base64::Engine;
 use chromiumoxide::Page;
 use chromiumoxide::browser::Browser;
 use quick_xml::Reader;
+use quick_xml::XmlVersion;
 use quick_xml::events::Event;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -265,7 +266,7 @@ fn append_category_name(
         }
 
         let label = attribute
-            .decode_and_unescape_value(reader.decoder())
+            .decoded_and_normalized_value(XmlVersion::Implicit1_0, reader.decoder())
             .context("Failed to decode category name")?;
         labels.push(label.into_owned());
     }
