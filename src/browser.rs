@@ -183,13 +183,12 @@ pub async fn find_outlook_page(browser: &Browser) -> Result<chromiumoxide::Page>
 
     for page in pages {
         let url_result = tokio::time::timeout(timeout, page.url()).await;
-        if let Ok(Ok(Some(u))) = url_result {
-            if u.contains("outlook.office.com")
+        if let Ok(Ok(Some(u))) = url_result
+            && (u.contains("outlook.office.com")
                 || u.contains("outlook.live.com")
-                || u.contains("outlook.office365.com")
-            {
-                return Ok(page);
-            }
+                || u.contains("outlook.office365.com"))
+        {
+            return Ok(page);
         }
     }
 
